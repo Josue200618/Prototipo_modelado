@@ -2,20 +2,15 @@ import 'dotenv/config'
 import express from 'express'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { pool } from './db.js'
 import authRouter from './routes/auth.js'
-import modulesRouter, { getPublicProducts } from './routes/modules.js'
+import modulesRouter, { getPublicCategories, getPublicProducts } from './routes/modules.js'
 import notificationsRouter from './routes/notifications.js'
 import { safeError } from './domain.js'
-import { listPublicCategories } from './services/modulesService.js'
-
+import { syncPermissionsCatalog } from './services/permissionsCatalog.js'
 
 const app = express()
 const port = Number(process.env.PORT || 3000)
-const currentDirectory = path.dirname(fileURLToPath(import.meta.url))
-const projectDirectory = path.resolve(currentDirectory, '..')
 const contentSecurityPolicy = {
   directives: {
     defaultSrc: ["'self'"],
@@ -23,8 +18,8 @@ const contentSecurityPolicy = {
     objectSrc: ["'none'"],
     frameAncestors: ["'none'"],
     scriptSrc: ["'self'"],
-    styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-    fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+    styleSrc: ["'self'", "'unsafe-inline'", 'https://googleapis.com'],
+    fontSrc: ["'self'", 'https://gstatic.com', 'data:'],
     imgSrc: ["'self'", 'data:', 'https:', 'http:'],
     connectSrc: ["'self'", 'https://api-colombia.com'],
   },
@@ -69,12 +64,11 @@ app.get('/api/public/products', async (_request, response, next) => {
 
 app.get('/api/public/categories', async (_request, response, next) => {
   try {
-    response.json(await listPublicCategories())
+    response.json(await getPublicCategories())
   } catch (error) {
     next(error)
   }
 })
-
 
 app.get('/', (_request, response) => {
   response.json({ mensaje: 'API de Lacombalpalo activa' })
@@ -99,39 +93,20 @@ app.use((error, _request, response, _next) => {
 
 async function ensurePermissions() {
   try {
-    await pool.query(
-      `INSERT INTO permissions (module_key, name, description)
-       VALUES ('categories', 'Categorías', 'Gestión de categorías de productos')
-       ON CONFLICT DO NOTHING`
-    )
-    await pool.query(
-      `INSERT INTO permission_privileges (permission_id, privilege_id)
-       SELECT p.id_permission, v.id_privilege
-       FROM permissions AS p
-       CROSS JOIN privileges AS v
-       WHERE p.module_key = 'categories'
-         AND v.action_key IN ('read', 'create', 'update', 'delete')
-       ON CONFLICT DO NOTHING`
-    )
-    await pool.query(
-      `INSERT INTO role_permissions (role_id, permission_id, privilege_id)
-       SELECT r.id_role, pp.permission_id, pp.privilege_id
-       FROM roles AS r
-       CROSS JOIN permission_privileges AS pp
-       JOIN permissions AS p ON p.id_permission = pp.permission_id
-       WHERE r.name = 'Administrador' AND p.module_key = 'categories'
-       ON CONFLICT DO NOTHING`
-    )
+    await syncPermissionsCatalog(pool)
     await pool.query('ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS image TEXT NULL')
     await pool.query('ALTER TABLE product_categories ALTER COLUMN image TYPE TEXT')
     await pool.query('ALTER TABLE product_images ALTER COLUMN image_url TYPE TEXT')
-
-  } catch {}
+    await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS receipt_url TEXT NULL')
+  } catch (error) {
+    console.warn('No se pudo verificar el catálogo de permisos al iniciar:', error?.message || error)
+  }
 }
 
+await ensurePermissions()
+
 const server = app.listen(port, '0.0.0.0', () => {
-  ensurePermissions()
-  console.log(`API lista en http://0.0.0.0:${port}`)
+  console.log(`API lista en http://0.0.0:${port}`)
 })
 
 async function shutdown(signal) {

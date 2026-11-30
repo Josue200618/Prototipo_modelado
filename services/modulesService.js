@@ -18,11 +18,16 @@ const moduleSpanishNames = {
 
 const privilegeNames = {
   read: 'Consultar (acceso al módulo)',
-  create: 'Registrar',
+  search: 'Buscar',
+  filter: 'Filtrar',
+  create: 'Crear',
+  detail: 'Ver detalle',
   update: 'Editar',
   delete: 'Eliminar',
+  status: 'Cambiar estado',
+  catalog: 'Catálogo',
   approve: 'Aprobar',
-  export: 'Exportar',
+  export: 'Exportar PDF',
 }
 
 function isActive(value) {
@@ -45,7 +50,11 @@ function formatDate(value) {
 function canRead(user, key) {
   if (user.audience === 'admin') return true
   if (user.audience === 'client') return ['products', 'clients', 'orders', 'deliveries', 'reviews'].includes(key)
-  return user.permissionCodes?.some((permission) => permission === '*' || permission === `${key}:read`)
+  return user.permissionCodes?.some((permission) => (
+    permission === '*'
+    || permission === `${key}:read`
+    || permission.startsWith(`${key}:`)
+  ))
 }
 
 async function getRoles() {
@@ -61,7 +70,7 @@ async function getRoles() {
   )
   return rows.map((row) => {
     const permissionCodes = row.permission_codes ? row.permission_codes.split(',') : []
-    const moduleAccess = [...new Set(permissionCodes.map((code) => code.split(':')))]
+    const moduleAccess = [...new Set(permissionCodes.map((code) => code.split(/[:,\s.-]/)[0].trim()))]
     const isAll = row.name.toLowerCase() === 'administrador'
       || moduleAccess.length >= Object.keys(moduleSpanishNames).length
       || permissionCodes.includes('*')
@@ -84,6 +93,7 @@ async function getRoles() {
       moduleAccess: isAll ? ['*'] : moduleAccess,
       permissionCodes: isAll ? ['*'] : permissionCodes,
       status: isActive(row.status),
+      estado: Number(row.status),
     }
   })
 }
@@ -124,7 +134,7 @@ async function getProducts() {
       `SELECT COUNT(*)::int AS count FROM information_schema.columns 
        WHERE table_schema = current_schema() AND table_name = 'products' AND column_name = 'in_catalog'`,
     )
-    hasInCatalog = (cols?.count || 0) > 0
+    hasInCatalog = (cols[0]?.count || 0) > 0
   } catch {}
 
   const inCatalogCol = hasInCatalog ? 'p.in_catalog' : '1 AS in_catalog'
@@ -147,6 +157,7 @@ async function getProducts() {
     stock: Number(row.stock),
     image: row.image_url || '',
     status: isActive(row.status),
+    estado: Number(row.status),
     in_catalog: row.in_catalog !== undefined && row.in_catalog !== null ? Number(row.in_catalog) === 1 : true,
     inCatalog: row.in_catalog !== undefined && row.in_catalog !== null ? Number(row.in_catalog) === 1 : true,
   }))
@@ -196,30 +207,54 @@ async function getSuppliers() {
 async function getPurchases() {
   const { rows } = await pool.query(
     `SELECT pu.id_purchase, pu.supplier_id, pu.purchase_date, pu.total, pu.status,
-            s.name AS supplier_name, pd.product_id, pd.quantity, pd.unit_price,
-            p.name AS product_name
+            s.name AS supplier_name
      FROM purchases AS pu
      INNER JOIN suppliers AS s ON s.id_supplier = pu.supplier_id
-     LEFT JOIN purchase_details AS pd
-       ON pd.id_purchase_detail = (
-         SELECT MIN(pd2.id_purchase_detail)
-         FROM purchase_details AS pd2
-         WHERE pd2.purchase_id = pu.id_purchase
-       )
-     LEFT JOIN products AS p ON p.id_product = pd.product_id
      ORDER BY pu.id_purchase DESC`,
   )
-  return rows.map((row) => ({
-    id: formatId('purchases', row.id_purchase),
-    supplierId: formatId('suppliers', row.supplier_id),
-    supplier: row.supplier_name,
-    productId: row.product_id ? formatId('products', row.product_id) : '',
-    product: row.product_name || '',
-    quantity: Number(row.quantity || 0),
-    total: Number(row.total),
-    date: row.purchase_date instanceof Date ? row.purchase_date.toISOString().slice(0, 10) : String(row.purchase_date).slice(0, 10),
-    status: row.status,
-  }))
+  if (!rows.length) return []
+  const ids = rows.map((row) => row.id_purchase)
+  const placeholders = ids.map((_, index) => `$${index + 1}`).join(',')
+  const { rows: detailRows } = await pool.query(
+    `SELECT pd.purchase_id, pd.product_id, pd.quantity, pd.unit_price, p.name AS product_name
+     FROM purchase_details AS pd
+     INNER JOIN products AS p ON p.id_product = pd.product_id
+     WHERE pd.purchase_id IN (${placeholders})
+     ORDER BY pd.id_purchase_detail`,
+    ids,
+  )
+  const detailsByPurchase = new Map()
+  detailRows.forEach((detail) => {
+    const items = detailsByPurchase.get(detail.purchase_id) || []
+    const productId = formatId('products', detail.product_id)
+    items.push({
+      id: productId,
+      productId,
+      name: detail.product_name,
+      quantity: Number(detail.quantity || 0),
+      unitPrice: Number(detail.unit_price || 0),
+    })
+    detailsByPurchase.set(detail.purchase_id, items)
+  })
+  return rows.map((row) => {
+    const items = detailsByPurchase.get(row.id_purchase) || []
+    const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0)
+    const productSummary = items.length > 1
+      ? `${items[0].name} (+${items.length - 1} más)`
+      : (items[0]?.name || '')
+    return {
+      id: formatId('purchases', row.id_purchase),
+      supplierId: formatId('suppliers', row.supplier_id),
+      supplier: row.supplier_name,
+      productId: items[0]?.productId || '',
+      product: productSummary,
+      quantity: totalQuantity,
+      total: Number(row.total),
+      date: row.purchase_date instanceof Date ? row.purchase_date.toISOString().slice(0, 10) : String(row.purchase_date).slice(0, 10),
+      status: row.status,
+      items,
+    }
+  })
 }
 
 async function getClients(user) {
@@ -255,12 +290,40 @@ async function getClients(user) {
   }))
 }
 
+async function fetchOrderDetailsByOrderIds(orderIds) {
+  const detailsByOrder = new Map()
+  if (!orderIds.length) return detailsByOrder
+  const uniqueIds = [...new Set(orderIds)]
+  const placeholders = uniqueIds.map((_, index) => `$${index + 1}`).join(',')
+  const { rows: detailRows } = await pool.query(
+    `SELECT od.order_id, od.product_id, od.unit_price, od.quantity, p.name AS product_name
+     FROM order_details AS od
+     INNER JOIN products AS p ON p.id_product = od.product_id
+     WHERE od.order_id IN (${placeholders})
+     ORDER BY od.id_order_detail`,
+    uniqueIds,
+  )
+  detailRows.forEach((detail) => {
+    const items = detailsByOrder.get(detail.order_id) || []
+    const productId = formatId('products', detail.product_id)
+    items.push({
+      id: productId,
+      productId,
+      name: detail.product_name,
+      unitPrice: Number(detail.unit_price),
+      quantity: Number(detail.quantity),
+    })
+    detailsByOrder.set(detail.order_id, items)
+  })
+  return detailsByOrder
+}
+
 async function getOrders(user) {
   const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
   const { rows } = await pool.query(
-    `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method,
-            c.name_or_business_name AS client_name, c.email AS client_email,
-            c.department, c.municipality, d.address, d.scheduled_date
+    `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method, o.receipt_url,
+            c.name_or_business_name AS client_name, c.email AS client_email, c.phone AS client_phone,
+            c.department, c.municipality, COALESCE(NULLIF(d.address, ''), c.delivery_address) AS address, d.scheduled_date
      FROM orders AS o
      INNER JOIN clients AS c ON c.id_client = o.client_id
      LEFT JOIN deliveries AS d ON d.order_id = o.id_order
@@ -269,27 +332,7 @@ async function getOrders(user) {
     user.audience === 'client' ? [user.id] : [],
   )
   if (!rows.length) return []
-  const ids = rows.map((row) => row.id_order)
-  const placeholders = ids.map((_, index) => `$${index + 1}`).join(',')
-  const { rows: detailRows } = await pool.query(
-    `SELECT od.order_id, od.product_id, od.unit_price, od.quantity, p.name AS product_name
-     FROM order_details AS od
-     INNER JOIN products AS p ON p.id_product = od.product_id
-     WHERE od.order_id IN (${placeholders})
-     ORDER BY od.id_order_detail`,
-    ids,
-  )
-  const detailsByOrder = new Map()
-  detailRows.forEach((detail) => {
-    const items = detailsByOrder.get(detail.order_id) || []
-    items.push({
-      id: formatId('products', detail.product_id),
-      name: detail.product_name,
-      unitPrice: Number(detail.unit_price),
-      quantity: Number(detail.quantity),
-    })
-    detailsByOrder.set(detail.order_id, items)
-  })
+  const detailsByOrder = await fetchOrderDetailsByOrderIds(rows.map((row) => row.id_order))
   return rows.map((row) => {
     const id = formatId('orders', row.id_order)
     const items = detailsByOrder.get(row.id_order) || []
@@ -304,6 +347,7 @@ async function getOrders(user) {
       clientId: formatId('clients', row.client_id),
       client: row.client_name,
       clientEmail: row.client_email,
+      clientPhone: row.client_phone || '',
       items,
       payment,
       total: formatCurrency(total),
@@ -315,13 +359,14 @@ async function getOrders(user) {
       department: row.department || '',
       municipality: row.municipality || '',
       scheduledDate: row.scheduled_date,
+      receiptUrl: row.receipt_url || '',
       receipt: {
         number: `COMP-${id}`,
         generatedAt,
         clientName: row.client_name,
         clientEmail: row.client_email,
         paymentMethod: payment,
-        paymentStatus: 'Simulado',
+        paymentStatus: 'Registrado',
         items,
         total,
         address,
@@ -335,29 +380,48 @@ async function getOrders(user) {
 async function getSales() {
   const { rows } = await pool.query(
     `SELECT s.id_sale, s.order_id, s.sale_date, s.payment_method, s.total, s.status,
-            o.client_id, c.email AS client_email
+            o.client_id, c.name_or_business_name AS client_name, c.email AS client_email,
+            c.phone AS client_phone, c.department, c.municipality,
+            COALESCE(NULLIF(d.address, ''), c.delivery_address) AS delivery_address
      FROM sales AS s
      INNER JOIN orders AS o ON o.id_order = s.order_id
      INNER JOIN clients AS c ON c.id_client = o.client_id
+     LEFT JOIN deliveries AS d ON d.order_id = o.id_order
      ORDER BY s.id_sale DESC`,
   )
-  return rows.map((row) => ({
-    id: formatId('sales', row.id_sale),
-    order: formatId('orders', row.order_id),
-    payment: row.payment_method,
-    total: formatCurrency(row.total),
-    status: row.status,
-    clientId: formatId('clients', row.client_id),
-    clientEmail: row.client_email,
-    date: formatDate(row.sale_date),
-  }))
+  if (!rows.length) return []
+  const detailsByOrder = await fetchOrderDetailsByOrderIds(rows.map((row) => row.order_id))
+  return rows.map((row) => {
+    const orderCode = formatId('orders', row.order_id)
+    const total = Number(row.total)
+    return {
+      id: formatId('sales', row.id_sale),
+      order: orderCode,
+      orderId: orderCode,
+      payment: row.payment_method,
+      total: formatCurrency(total),
+      totalValue: total,
+      status: row.status,
+      clientId: formatId('clients', row.client_id),
+      client: row.client_name,
+      clientEmail: row.client_email,
+      clientPhone: row.client_phone || '',
+      address: row.delivery_address || '',
+      department: row.department || '',
+      municipality: row.municipality || '',
+      date: formatDate(row.sale_date),
+      saleDate: row.sale_date instanceof Date ? row.sale_date.toISOString().slice(0, 10) : String(row.sale_date).slice(0, 10),
+      items: detailsByOrder.get(row.order_id) || [],
+    }
+  })
 }
-
 async function getDeliveries(user) {
   const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
   const { rows } = await pool.query(
     `SELECT d.id_delivery, d.order_id, d.address, d.scheduled_date, d.status,
-            o.client_id, c.email AS client_email
+            o.client_id, o.total AS order_total, o.payment_method AS order_payment, o.status AS order_status,
+            c.name_or_business_name AS client_name, c.email AS client_email, c.phone AS client_phone,
+            c.department, c.municipality, c.delivery_address AS client_address
      FROM deliveries AS d
      INNER JOIN orders AS o ON o.id_order = d.order_id
      INNER JOIN clients AS c ON c.id_client = o.client_id
@@ -365,15 +429,35 @@ async function getDeliveries(user) {
      ORDER BY d.id_delivery DESC`,
     user.audience === 'client' ? [user.id] : [],
   )
-  return rows.map((row) => ({
-    id: formatId('deliveries', row.id_delivery),
-    order: formatId('orders', row.order_id),
-    address: row.address,
-    date: row.scheduled_date ? formatDate(row.scheduled_date) : 'Por coordinar',
-    status: row.status,
-    clientId: formatId('clients', row.client_id),
-    clientEmail: row.client_email,
-  }))
+  if (!rows.length) return []
+  const detailsByOrder = await fetchOrderDetailsByOrderIds(rows.map((row) => row.order_id))
+  return rows.map((row) => {
+    const orderCode = formatId('orders', row.order_id)
+    const orderTotal = Number(row.order_total || 0)
+    return {
+      id: formatId('deliveries', row.id_delivery),
+      order: orderCode,
+      orderId: orderCode,
+      address: row.address,
+      clientAddress: row.client_address || '',
+      department: row.department || '',
+      municipality: row.municipality || '',
+      date: row.scheduled_date ? formatDate(row.scheduled_date) : 'Por coordinar',
+      scheduledDate: row.scheduled_date
+        ? (row.scheduled_date instanceof Date ? row.scheduled_date.toISOString().slice(0, 10) : String(row.scheduled_date).slice(0, 10))
+        : '',
+      status: row.status,
+      clientId: formatId('clients', row.client_id),
+      client: row.client_name,
+      clientEmail: row.client_email,
+      clientPhone: row.client_phone || '',
+      payment: row.order_payment || 'Por definir',
+      orderStatus: row.order_status || '',
+      total: formatCurrency(orderTotal),
+      totalValue: orderTotal,
+      items: detailsByOrder.get(row.order_id) || [],
+    }
+  })
 }
 
 async function getReviews(user) {
@@ -459,4 +543,3 @@ export async function listPublicCategories() {
   const categories = await getCategories()
   return categories.filter((category) => category.status === 'Activo')
 }
-

@@ -1,16 +1,27 @@
 import { Router } from 'express'
 import { requireAuth, requireAudience, requirePermission } from '../middleware/auth.js'
-import { listModules, listPublicProducts } from '../services/modulesService.js'
+import { listModules, listPublicCategories, listPublicProducts } from '../services/modulesService.js'
 import { saveModuleRecord, removeModuleRecord, setModuleStatus, setCatalogStatus, changeOrderStatus, createClientOrder, updateClientProfile } from '../services/moduleWrites.js'
 import { modulePrefixes } from '../domain.js'
 
 const router = Router()
 router.use(requireAuth)
 
+function hasAnyModuleAction(user, moduleKey, actions) {
+  if (user?.audience === 'admin' || user?.role?.toLowerCase() === 'administrador') return true
+  const permissions = user?.permissionCodes || []
+  if (permissions.includes('*')) return true
+  return actions.some((action) => permissions.includes(`${moduleKey}:${action}`))
+}
+
 function modulePermission(action) {
   return (request, response, next) => {
     const { moduleKey } = request.params
     if (!modulePrefixes[moduleKey]) return response.status(404).json({ error: 'Módulo no disponible.' })
+    if (action === 'status') {
+      if (hasAnyModuleAction(request.user, moduleKey, ['status', 'update'])) return next()
+      return response.status(403).json({ error: 'Tu rol no tiene permiso para esta acción.' })
+    }
     return requirePermission(moduleKey, action)(request, response, next)
   }
 }
@@ -24,43 +35,41 @@ router.get('/', async (request, response, next) => {
 })
 
 function createWithAudienceOrPermission(moduleKey, clientHandler) {
-  return (request, response, next) => {
-    if (request.user?.audience === 'client') {
-      return clientHandler(request, response, next)
-    }
-    return requireAudience('admin', 'employee')(request, response, () =>
-      requirePermission(moduleKey, 'create')(request, response, async () => {
+  return async (request, response, next) => {
+    try {
+      if (request.user?.audience === 'client') {
+        return await clientHandler(request, response)
+      }
+      if (!['admin', 'employee'].includes(request.user?.audience)) {
+        return response.status(403).json({ error: 'No tienes permiso para esta acción.' })
+      }
+      return requirePermission(moduleKey, 'create')(request, response, async (permError) => {
+        if (permError) return next(permError)
         try {
           const id = await saveModuleRecord(moduleKey, request.body || {}, request.user)
-          response.status(201).json({ id })
+          return response.status(201).json({ id })
         } catch (error) {
-          next(error)
+          return next(error)
         }
-      }),
-    )
+      })
+    } catch (error) {
+      return next(error)
+    }
   }
 }
 
 router.post(
   '/orders',
-  createWithAudienceOrPermission('orders', async (request, response, next) => {
-    try {
-      response.status(201).json(await createClientOrder(request.body || {}, request.user))
-    } catch (error) {
-      next(error)
-    }
-  }),
+  createWithAudienceOrPermission('orders', async (request, response) => (
+    response.status(201).json(await createClientOrder(request.body || {}, request.user))
+  )),
 )
 
 router.post(
   '/reviews',
-  createWithAudienceOrPermission('reviews', async (request, response, next) => {
-    try {
-      const id = await saveModuleRecord('reviews', request.body || {}, request.user)
-      response.status(201).json({ id })
-    } catch (error) {
-      next(error)
-    }
+  createWithAudienceOrPermission('reviews', async (request, response) => {
+    const id = await saveModuleRecord('reviews', request.body || {}, request.user)
+    return response.status(201).json({ id })
   }),
 )
 
@@ -117,7 +126,10 @@ router.delete('/:moduleKey/:id', requireAudience('admin', 'employee'), modulePer
   }
 })
 
-router.patch('/products/:id/catalog', requireAudience('admin', 'employee'), requirePermission('products', 'update'), async (request, response, next) => {
+router.patch('/products/:id/catalog', requireAudience('admin', 'employee'), async (request, response, next) => {
+  if (!hasAnyModuleAction(request.user, 'products', ['catalog', 'update'])) {
+    return response.status(403).json({ error: 'Tu rol no tiene permiso para cambiar el catálogo.' })
+  }
   try {
     await setCatalogStatus(request.params.id, request.body?.inCatalog)
     response.status(204).end()
@@ -126,7 +138,7 @@ router.patch('/products/:id/catalog', requireAudience('admin', 'employee'), requ
   }
 })
 
-router.patch('/:moduleKey/:id/status', requireAudience('admin', 'employee'), modulePermission('update'), async (request, response, next) => {
+router.patch('/:moduleKey/:id/status', requireAudience('admin', 'employee'), modulePermission('status'), async (request, response, next) => {
   try {
     await setModuleStatus(request.params.moduleKey, request.params.id, request.body?.status)
     response.status(204).end()
@@ -137,6 +149,10 @@ router.patch('/:moduleKey/:id/status', requireAudience('admin', 'employee'), mod
 
 export async function getPublicProducts() {
   return listPublicProducts()
+}
+
+export async function getPublicCategories() {
+  return listPublicCategories()
 }
 
 export default router
