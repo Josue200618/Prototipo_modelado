@@ -1,118 +1,189 @@
-async function getDeliveries(user) {
-  const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
-  const { rows } = await pool.query(
-    `SELECT d.id_delivery, d.order_id, d.address, d.scheduled_date, d.status,
-            o.client_id, o.total AS order_total, o.payment_method AS order_payment, o.status AS order_status,
-            c.name_or_business_name AS client_name, c.email AS client_email, c.phone AS client_phone,
-            c.department, c.municipality, c.delivery_address AS client_address
-     FROM deliveries AS d
-     INNER JOIN orders AS o ON o.id_order = d.order_id
-     INNER JOIN clients AS c ON c.id_client = o.client_id
-     ${clientFilter}
-     ORDER BY d.id_delivery DESC`,
-    user.audience === 'client' ? [user.id] : [],
-  )
-  if (!rows.length) return []
-  const detailsByOrder = await fetchOrderDetailsByOrderIds(rows.map((row) => row.order_id))
-  return rows.map((row) => {
-    const orderCode = formatId('orders', row.order_id)
-    const orderTotal = Number(row.order_total || 0)
-    return {
-      id: formatId('deliveries', row.id_delivery),
-      order: orderCode,
-      orderId: orderCode,
-      address: row.address,
-      clientAddress: row.client_address || '',
-      department: row.department || '',
-      municipality: row.municipality || '',
-      date: row.scheduled_date ? formatDate(row.scheduled_date) : 'Por coordinar',
-      scheduledDate: row.scheduled_date
-        ? (row.scheduled_date instanceof Date ? row.scheduled_date.toISOString().slice(0, 10) : String(row.scheduled_date).slice(0, 10))
-        : '',
-      status: row.status,
-      clientId: formatId('clients', row.client_id),
-      client: row.client_name,
-      clientEmail: row.client_email,
-      clientPhone: row.client_phone || '',
-      payment: row.order_payment || 'Por definir',
-      orderStatus: row.order_status || '',
-      total: formatCurrency(orderTotal),
-      totalValue: orderTotal,
-      items: detailsByOrder.get(row.order_id) || [],
-    }
-  })
+import bcrypt from 'bcryptjs'
+import { pool, withTransaction } from '../db.js'
+import { formatId, parseId, parsePrice, statusToBoolean } from '../domain.js'
+import { createNotification } from './notificationsService.js'
+import { ALL_CANONICAL_CODES, syncPermissionsCatalog } from './permissionsCatalog.js'
+import { sendOrderReceiptEmail, sendOrderStatusEmail } from './mailService.js'
+
+const badRequest = (message) => Object.assign(new Error(message), { status: 400 })
+const notFound = (message) => Object.assign(new Error(message), { status: 404 })
+const statusNumber = (value) => Number(statusToBoolean(value) ? 1 : 0)
+
+function required(value, label) {
+  const clean = String(value ?? '').trim()
+  if (!clean) throw badRequest(`${label} es obligatorio.`)
+  return clean
 }
 
-async function getReviews(user) {
-  const clientFilter = user.audience === 'client' ? 'WHERE r.client_id = $1' : ''
-  const { rows } = await pool.query(
-    `SELECT r.id_review, r.client_id, r.order_id, r.product_id, r.rating, r.comment, r.status,
-            r.created_at, c.name_or_business_name AS client_name, c.email AS client_email
-     FROM reviews AS r
-     INNER JOIN clients AS c ON c.id_client = r.client_id
-     ${clientFilter}
-     ORDER BY r.id_review DESC`,
-    user.audience === 'client' ? [user.id] : [],
-  )
-  return rows.map((row) => ({
-    id: formatId('reviews', row.id_review),
-    clientId: formatId('clients', row.client_id),
-    client: row.client_name,
-    clientEmail: row.client_email,
-    orderId: row.order_id ? formatId('orders', row.order_id) : '',
-    productId: row.product_id ? formatId('products', row.product_id) : '',
-    rating: `${row.rating}/5`,
-    ratingValue: Number(row.rating),
-    comment: row.comment,
-    date: formatDate(row.created_at),
-    status: row.status,
-  }))
+function numberValue(value, label, { minimum = 0 } = {}) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < minimum) throw badRequest(`${label} debe ser igual o mayor que ${minimum}.`)
+  return number
 }
 
-async function getCategories() {
-  let hasImageCol = false
-  try {
-    const { rows: cols } = await pool.query(
-      `SELECT COUNT(*)::int AS count FROM information_schema.columns 
-       WHERE table_schema = current_schema() AND table_name = 'product_categories' AND column_name = 'image'`,
+function statusValue(value, fallback = 'Activo') {
+  return String(value || fallback).trim()
+}
+
+function clientInput(data) {
+  return {
+    personType: data.personType ?? data.person_type ?? data.tipo_persona,
+    documentType: data.documentType ?? data.document_type ?? data.tipo_documento,
+    documentNumber: data.documentNumber ?? data.document_number ?? data.num_documento,
+    name: data.name ?? data.name_or_business_name ?? data.nombre_o_razon_social,
+    phone: data.phone ?? data.telefono,
+    email: String(data.email ?? data.correo ?? '').trim().toLowerCase(),
+    department: data.department ?? data.departamento,
+    municipality: data.municipality ?? data.municipio,
+    address: data.address ?? data.delivery_address ?? data.direccion,
+  }
+}
+
+async function roleIdFrom(data, connection) {
+  const roleReference = data.roleId ?? data.role_id ?? data.role
+  if (roleReference === undefined || roleReference === null || String(roleReference).trim() === '') {
+    throw badRequest('Selecciona un rol para el usuario.')
+  }
+  const refStr = String(roleReference).trim()
+  if (/^(?:ROL-\d+|\d+)$/i.test(refStr)) {
+    const parsedRoleId = parseId('roles', refStr.toUpperCase())
+    const { rows } = await connection.query('SELECT id_role FROM roles WHERE id_role = $1 LIMIT 1', [parsedRoleId])
+    if (!rows[0]) throw badRequest('El rol seleccionado ya no existe.')
+    return Number(rows[0].id_role)
+  }
+  const { rows } = await connection.query('SELECT id_role FROM roles WHERE name = $1 LIMIT 1', [refStr])
+  if (!rows[0]) throw badRequest('El rol seleccionado ya no existe.')
+  return Number(rows[0].id_role)
+}
+
+async function saveRole(connection, input, id = null) {
+  const name = required(input.name, 'El nombre del rol')
+  const description = String(input.description || '').trim() || null
+  const status = statusNumber(input.status ?? input.estado ?? 1)
+  let roleId = id
+  if (roleId) {
+    const result = await connection.query(
+      'UPDATE roles SET name = $1, description = $2, status = $3 WHERE id_role = $4',
+      [name, description, status, roleId],
     )
-    hasImageCol = (cols[0]?.count || 0) > 0
-  } catch {}
+    if (!result.rowCount) throw notFound('El rol no existe.')
+  } else {
+    const { rows } = await connection.query(
+      'INSERT INTO roles (name, description, status) VALUES ($1, $2, $3) RETURNING id_role',
+      [name, description, status],
+    )
+    roleId = rows[0].id_role
+  }
 
-  const { rows } = await pool.query(
-    hasImageCol
-      ? `SELECT id_category, name, description, image, status FROM product_categories ORDER BY id_category`
-      : `SELECT id_category, name, description, status FROM product_categories ORDER BY id_category`,
+  if (Array.isArray(input.permissionCodes)) {
+    await connection.query('DELETE FROM role_permissions WHERE role_id = $1', [roleId])
+    let permissionCodes = [...new Set(
+      input.permissionCodes
+        .filter((code) => typeof code === 'string')
+        .map((code) => code.trim())
+        .filter(Boolean),
+    )]
+    if (permissionCodes.includes('*')) {
+      await syncPermissionsCatalog(connection)
+      permissionCodes = [...ALL_CANONICAL_CODES]
+    }
+    if (permissionCodes.length) {
+      const unknownCodes = permissionCodes.filter((code) => !ALL_CANONICAL_CODES.has(code))
+      if (unknownCodes.length) {
+        throw badRequest('El rol contiene permisos no disponibles en la base de datos.')
+      }
+      const placeholders = permissionCodes.map((_, index) => `$${index + 1}`).join(',')
+      let { rows: allowed } = await connection.query(
+        `SELECT pp.permission_id, pp.privilege_id, (p.module_key || ':' || v.action_key) AS code
+         FROM permission_privileges AS pp
+         INNER JOIN permissions AS p ON p.id_permission = pp.permission_id
+         INNER JOIN privileges AS v ON v.id_privilege = pp.privilege_id
+         WHERE (p.module_key || ':' || v.action_key) IN (${placeholders})`,
+        permissionCodes,
+      )
+      if (allowed.length !== permissionCodes.length) {
+        await syncPermissionsCatalog(connection)
+        ;({ rows: allowed } = await connection.query(
+          `SELECT pp.permission_id, pp.privilege_id, (p.module_key || ':' || v.action_key) AS code
+           FROM permission_privileges AS pp
+           INNER JOIN permissions AS p ON p.id_permission = pp.permission_id
+           INNER JOIN privileges AS v ON v.id_privilege = pp.privilege_id
+           WHERE (p.module_key || ':' || v.action_key) IN (${placeholders})`,
+          permissionCodes,
+        ))
+      }
+      if (allowed.length !== permissionCodes.length) {
+        throw badRequest('El rol contiene permisos no disponibles en la base de datos.')
+      }
+      for (const permission of allowed) {
+        await connection.query(
+          `INSERT INTO role_permissions (role_id, permission_id, privilege_id)
+           VALUES ($1, $2, $3)`,
+          [roleId, permission.permission_id, permission.privilege_id],
+        )
+      }
+    }
+  }
+  return formatId('roles', roleId)
+}
+
+async function saveUser(connection, input, id = null) {
+  const roleId = await roleIdFrom(input, connection)
+  const identificationType = input.tipo_identificacion ?? input.identification_type
+  const identification = required(input.identificacion ?? input.identification, 'La identificación')
+  const firstName = required(input.primer_nombre ?? input.first_name, 'El primer nombre')
+  const secondName = String(input.segundo_nombre ?? input.second_name ?? '').trim() || null
+  const firstSurname = required(input.primer_apellido ?? input.first_surname, 'El primer apellido')
+  const secondSurname = String(input.segundo_apellido ?? input.second_surname ?? '').trim() || null
+  const email = required(input.correo ?? input.email, 'El correo').toLowerCase()
+  const phone = required(input.telefono ?? input.phone, 'El teléfono')
+  const status = statusNumber(input.status ?? input.estado ?? 1)
+  const password = input.password ?? input.clave
+  const fields = [roleId, identificationType || null, identification, firstName, secondName, firstSurname, secondSurname, email, phone, status]
+
+  if (!id && !password) throw badRequest('Asigna una contraseña al nuevo usuario.')
+  if (password && String(password).length < 8) throw badRequest('La contraseña debe tener al menos 8 caracteres.')
+  const passwordHash = password ? await bcrypt.hash(String(password), 12) : null
+  if (id) {
+    const params = [...fields.slice(0, 9), status, ...(passwordHash ? [passwordHash] : []), id]
+    const whereParamIndex = params.length
+    const result = await connection.query(
+      `UPDATE users
+       SET role_id = $1, identification_type = $2, identification = $3, first_name = $4,
+           second_name = $5, first_surname = $6, second_surname = $7, email = $8, phone = $9, status = $10
+           ${passwordHash ? ', password_hash = $11' : ''}
+       WHERE id_user = $${whereParamIndex}`,
+      params,
+    )
+    if (!result.rowCount) throw notFound('El usuario no existe.')
+  } else {
+    const { rows } = await connection.query(
+      `INSERT INTO users
+        (role_id, identification_type, identification, first_name, second_name,
+         first_surname, second_surname, email, phone, password_hash, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING id_user`,
+      [...fields.slice(0, 9), passwordHash, status],
+    )
+    id = rows[0].id_user
+  }
+  return formatId('users', id)
+}
+
+async function ensureCategory(connection, category) {
+  const name = required(category, 'La categoría')
+  const { rows } = await connection.query(
+    'SELECT id_category FROM product_categories WHERE name = $1 LIMIT 1',
+    [name],
   )
-  return rows.map((row) => ({
-    id: formatId('categories', row.id_category),
-    id_category: row.id_category,
-    name: row.name,
-    description: row.description || '',
-    image: row.image || '',
-    status: isActive(row.status),
-    estado: Number(row.status),
-  }))
+  if (rows[0]) return Number(rows[0].id_category)
+  const { rows: inserted } = await connection.query(
+    'INSERT INTO product_categories (name) VALUES ($1) RETURNING id_category',
+    [name],
+  )
+  return inserted[0].id_category
 }
 
-
-export async function listModules(user) {
-  const rows = Object.fromEntries(Object.keys(readers).map((key) => [key, []]))
-  await Promise.all(Object.entries(readers).map(async ([key, reader]) => {
-    if (canRead(user, key)) rows[key] = await reader(user)
-  }))
-  return rows
-}
-
-export async function listPublicProducts() {
-  const products = await getProducts()
-  return products.filter((product) => product.status === 'Activo' && product.in_catalog !== false && product.inCatalog !== false)
-}
-
-export async function listPublicCategories() {
-  const categories = await getCategories()
-  return categories.filter((category) => category.status === 'Activo')
-}
 
 async function saveCategory(connection, input, id = null) {
   const name = required(input.name, 'El nombre de la categoría')
