@@ -95,19 +95,6 @@ async function getCategories() {
   }))
 }
 
-const readers = {
-  roles: getRoles,
-  users: getUsers,
-  products: getProducts,
-  categories: getCategories,
-  suppliers: getSuppliers,
-  purchases: getPurchases,
-  clients: getClients,
-  orders: getOrders,
-  sales: getSales,
-  deliveries: getDeliveries,
-  reviews: getReviews,
-}
 
 export async function listModules(user) {
   const rows = Object.fromEntries(Object.keys(readers).map((key) => [key, []]))
