@@ -211,12 +211,30 @@ test('updating an order persists admin notes without dropping an omitted note', 
     async query(query, values = []) {
       const sql = query.replace(/\s+/g, ' ')
       calls.push({ sql, values })
-      if (sql === 'SELECT delivery_address FROM clients WHERE id_client = $1 LIMIT 1') {
-        return { rows: { delivery_address: 'Calle de prueba' } }
+      if (sql.startsWith('SELECT id_client, delivery_address, name_or_business_name AS client_name')) {
+        return {
+          rows: [{
+            id_client: 1,
+            delivery_address: 'Calle de prueba',
+            client_name: 'Cliente de prueba',
+            client_email: 'client@example.test',
+          }],
+        }
+      }
+      if (sql.startsWith('SELECT id_order, client_id, status, total FROM orders')) {
+        return {
+          rows: [{
+            id_order: 1,
+            client_id: 1,
+            status: 'Pedido pendiente',
+            total: 125000,
+          }],
+        }
       }
       if (sql.startsWith('UPDATE orders SET client_id')) return { rowCount: 1, rows: [] }
       if (sql.startsWith('SELECT id_sale FROM sales')) return { rows: [] }
       if (sql.startsWith('SELECT id_delivery FROM deliveries')) return { rows: [] }
+      if (sql.startsWith('INSERT INTO deliveries')) return { rowCount: 1, rows: [] }
       if (sql.startsWith('UPDATE deliveries SET status')) return { rowCount: 1, rows: [] }
       if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
         return { rows: [] }

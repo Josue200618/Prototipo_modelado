@@ -599,7 +599,7 @@ async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, 
 
   const deliveryStatus = DELIVERY_STATUS_BY_ORDER[status] || 'Pendiente'
   const { rows: deliveryRows } = await connection.query('SELECT id_delivery FROM deliveries WHERE order_id = $1 LIMIT 1', [orderId])
-  const delivery = deliveryRows
+  const delivery = deliveryRows[0]
   const approvedBy = status === 'Aprobado' && user?.audience !== 'client' ? user?.id ?? null : null
   if (delivery) {
     await connection.query(
@@ -615,6 +615,31 @@ async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, 
   }
 }
 
+async function notifyOrderStatusChange(connection, order, status) {
+  const orderCode = formatId('orders', order.id_order)
+  await createNotification({
+    recipient: 'admin',
+    category: status === 'Entregado' ? 'sale-completed' : status === 'Aprobado' ? 'order-approved' : 'order-status',
+    message: status === 'Entregado'
+      ? `La venta del pedido ${orderCode} se completó por ${formatCurrency(order.total)}.`
+      : `El pedido ${orderCode} cambió al estado "${status}".`,
+    relatedId: orderCode,
+  }, connection)
+  await createNotification({
+    recipient: 'client',
+    clientId: order.client_id,
+    category: 'order-status',
+    message: `El estado de tu pedido ${orderCode} cambió a "${status}".`,
+    relatedId: orderCode,
+  }, connection)
+
+  if (order.client_email) {
+    sendOrderStatusEmail(order.client_email, order.client_name, orderCode, status).catch((err) => {
+      console.error('No se pudo enviar el correo de cambio de estado:', err.message)
+    })
+  }
+}
+
 async function saveOrder(connection, input, user, id = null) {
   const clientId = input.clientId
     ? parseId('clients', input.clientId)
@@ -627,15 +652,25 @@ async function saveOrder(connection, input, user, id = null) {
        LIMIT 1`,
       [String(input.clientEmail || ''), String(input.client || '')],
     )
-    resolvedClientId = clientRows?.id_client
+    resolvedClientId = clientRows[0]?.id_client
   }
   if (!resolvedClientId) throw badRequest('Selecciona un cliente existente para el pedido.')
   const { rows: clientRecords } = await connection.query(
-    'SELECT delivery_address FROM clients WHERE id_client = $1 LIMIT 1',
+    `SELECT id_client, delivery_address, name_or_business_name AS client_name, email AS client_email
+     FROM clients WHERE id_client = $1 LIMIT 1`,
     [resolvedClientId],
   )
-  const clientRecord = clientRecords
+  const clientRecord = clientRecords[0]
   if (!clientRecord) throw badRequest('El cliente seleccionado no existe.')
+  let previousOrder = null
+  if (id) {
+    const { rows: previousOrders } = await connection.query(
+      'SELECT id_order, client_id, status, total FROM orders WHERE id_order = $1 FOR UPDATE',
+      [id],
+    )
+    previousOrder = previousOrders[0]
+    if (!previousOrder) throw notFound('El pedido no existe.')
+  }
 
   let items = []
   if (Array.isArray(input.items) && input.items.length > 0) {
@@ -696,7 +731,7 @@ async function saveOrder(connection, input, user, id = null) {
        RETURNING id_order`,
       [resolvedClientId, date, status, total, payment, receiptUrl, adminNotes],
     )
-    id = rows.id_order
+    id = rows[0].id_order
   }
 
   if (items.length > 0) {
@@ -717,6 +752,15 @@ async function saveOrder(connection, input, user, id = null) {
     { payment_method: payment, total, delivery_address: clientRecord.delivery_address },
     user,
   )
+  if (previousOrder && previousOrder.status !== status) {
+    await notifyOrderStatusChange(connection, {
+      id_order: id,
+      client_id: resolvedClientId,
+      total,
+      client_name: clientRecord.client_name,
+      client_email: clientRecord.client_email,
+    }, status)
+  }
   return formatId('orders', id)
 }
 
@@ -1034,34 +1078,16 @@ export async function changeOrderStatus(displayId, status, user) {
        FOR UPDATE`,
       [orderId],
     )
-    const order = orderRows
+    const order = orderRows[0]
     if (!order) throw notFound('El pedido no existe.')
 
     await connection.query('UPDATE orders SET status = $1 WHERE id_order = $2', [status, orderId])
     await syncOrderDeliveryAndSale(connection, orderId, status, order, user)
+    if (order.status !== status) {
+      await notifyOrderStatusChange(connection, order, status)
+    }
 
-    const orderCode = formatId('orders', orderId)
-    await createNotification({
-      recipient: 'admin',
-      category: status === 'Entregado' ? 'sale-completed' : status === 'Aprobado' ? 'order-approved' : 'order-status',
-      message: status === 'Entregado'
-        ? `La venta del pedido ${orderCode} se completó por ${formatCurrency(order.total)}.`
-        : `El pedido ${orderCode} cambió al estado "${status}".`,
-      relatedId: orderCode,
-    }, connection)
-    await createNotification({
-      recipient: 'client',
-      clientId: order.client_id,
-      category: 'order-status',
-      message: `El estado de tu pedido ${orderCode} cambió a "${status}".`,
-      relatedId: orderCode,
-    }, connection)
-
-    sendOrderStatusEmail(order.client_email, order.client_name, orderCode, status).catch((err) => {
-      console.error('No se pudo enviar el correo de cambio de estado:', err.message)
-    })
-
-    return orderCode
+    return formatId('orders', orderId)
   })
 }
 
