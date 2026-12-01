@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `total` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   `payment_method` VARCHAR(50) NULL,
   `receipt_url` TEXT NULL,
+  `admin_notes` TEXT NULL,
   PRIMARY KEY (`id_order`),
   KEY `ix_orders_client` (`client_id`),
   CONSTRAINT `fk_orders_client`

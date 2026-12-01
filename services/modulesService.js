@@ -321,7 +321,7 @@ async function fetchOrderDetailsByOrderIds(orderIds) {
 async function getOrders(user) {
   const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
   const { rows } = await pool.query(
-    `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method, o.receipt_url,
+    `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method, o.receipt_url, o.admin_notes,
             c.name_or_business_name AS client_name, c.email AS client_email, c.phone AS client_phone,
             c.department, c.municipality, COALESCE(NULLIF(d.address, ''), c.delivery_address) AS address, d.scheduled_date
      FROM orders AS o
@@ -360,6 +360,7 @@ async function getOrders(user) {
       municipality: row.municipality || '',
       scheduledDate: row.scheduled_date,
       receiptUrl: row.receipt_url || '',
+      adminNotes: row.admin_notes || '',
       receipt: {
         number: `COMP-${id}`,
         generatedAt,

@@ -98,6 +98,7 @@ async function ensurePermissions() {
     await pool.query('ALTER TABLE product_categories ALTER COLUMN image TYPE TEXT')
     await pool.query('ALTER TABLE product_images ALTER COLUMN image_url TYPE TEXT')
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS receipt_url TEXT NULL')
+    await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_notes TEXT NULL')
   } catch (error) {
     console.warn('No se pudo verificar el catálogo de permisos al iniciar:', error?.message || error)
   }

@@ -2,7 +2,9 @@ import jwt from 'jsonwebtoken'
 import { getPrincipal } from '../services/authService.js'
 
 export async function requireAuth(request, response, next) {
-  const token = request.cookies?.lacombalpalo_session
+  const authorization = request.headers.authorization || ''
+  const bearerToken = /^Bearer\s+(.+)$/i.exec(authorization)?.[1]?.trim()
+  const token = bearerToken || request.cookies?.lacombalpalo_session
   if (!token) {
     return response.status(401).json({ error: 'Inicia sesión para continuar.' })
   }

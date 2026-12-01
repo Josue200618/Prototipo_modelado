@@ -37,6 +37,7 @@ function issueSession(response, user) {
     { expiresIn: '8h' },
   )
   response.cookie(sessionCookie, token, cookieOptions)
+  return token
 }
 
 function normalizeEmail(value) {
@@ -48,10 +49,15 @@ function generateSixDigitCode() {
 }
 
 function invalidCredentials(response, email, audience) {
+  const audienceLabel = {
+    client: 'de cliente',
+    admin: 'de administrador',
+    employee: 'de empleado',
+  }[audience] || 'sin tipo de cuenta identificado'
   createNotification({
     recipient: 'admin',
     category: 'login-failure',
-    message: `Intento fallido de acceso ${audience === 'client' ? 'de cliente' : audience === 'admin' ? 'de administrador' : 'de empleado'} para ${email}.`,
+    message: `Intento fallido de acceso ${audienceLabel} para ${email}.`,
   }).catch((error) => {
     console.error('No se pudo registrar la notificación de inicio de sesión fallido.', error)
   })
@@ -61,36 +67,76 @@ function invalidCredentials(response, email, audience) {
 router.post('/login', loginLimiter, async (request, response, next) => {
   const email = normalizeEmail(request.body?.email)
   const password = String(request.body?.password || '')
-  const audience = request.body?.audience
-  if (!email || !password || !['admin', 'employee', 'client'].includes(audience)) {
-    return response.status(400).json({ error: 'Correo, contraseña y tipo de acceso son obligatorios.' })
+  const requestedAudience = request.body?.audience
+  const allowedAudiences = ['admin', 'employee', 'client']
+  if (
+    !email
+    || !password
+    || (requestedAudience != null && !allowedAudiences.includes(requestedAudience))
+  ) {
+    return response.status(400).json({ error: 'Ingresa un correo y una contraseña válidos.' })
   }
 
   try {
-    if (audience === 'client') {
-      const { rows } = await pool.query(
-        'SELECT id_client, email, password_hash, status FROM clients WHERE email = $1 LIMIT 1',
+    let audience = requestedAudience || null
+    let account = null
+    let client = null
+
+    if (!audience) {
+      const { rows: userRows } = await pool.query(
+        `SELECT u.id_user, u.password_hash, u.status, r.name AS role_name, r.status AS role_status
+         FROM users AS u
+         INNER JOIN roles AS r ON r.id_role = u.role_id
+         WHERE u.email = $1
+         LIMIT 1`,
         [email],
       )
-      const client = rows[0]
-      if (!client || Number(client.status) !== 1 || !client.password_hash || !await bcrypt.compare(password, client.password_hash)) {
-        return invalidCredentials(response, email, audience)
+      account = userRows[0] || null
+      if (account) {
+        audience = String(account.role_name).trim().toLowerCase() === 'administrador'
+          ? 'admin'
+          : 'employee'
+      } else {
+        const { rows: clientRows } = await pool.query(
+          'SELECT id_client, email, password_hash, status FROM clients WHERE email = $1 LIMIT 1',
+          [email],
+        )
+        client = clientRows[0] || null
+        if (client) audience = 'client'
       }
-      const user = await getPrincipal(client.id_client, 'client')
-      issueSession(response, user)
-      return response.json({ user })
     }
 
-    const { rows } = await pool.query(
-      `SELECT u.id_user, u.password_hash, u.status, r.name AS role_name, r.status AS role_status
-       FROM users AS u
-       INNER JOIN roles AS r ON r.id_role = u.role_id
-       WHERE u.email = $1
-       LIMIT 1`,
-      [email],
-    )
-    const account = rows[0]
-    const isAdmin = account?.role_name.toLowerCase() === 'administrador'
+    if (audience === 'client') {
+      if (!client) {
+        const { rows } = await pool.query(
+          'SELECT id_client, email, password_hash, status FROM clients WHERE email = $1 LIMIT 1',
+          [email],
+        )
+        client = rows[0] || null
+      }
+      if (!client || Number(client.status) !== 1 || !client.password_hash || !await bcrypt.compare(password, client.password_hash)) {
+        return invalidCredentials(response, email, audience || 'unknown')
+      }
+      const user = await getPrincipal(client.id_client, 'client')
+      const token = issueSession(response, user)
+      return response.json({ user, token })
+    }
+
+    if (!audience) return invalidCredentials(response, email, 'unknown')
+
+    if (!account) {
+      const { rows } = await pool.query(
+        `SELECT u.id_user, u.password_hash, u.status, r.name AS role_name, r.status AS role_status
+         FROM users AS u
+         INNER JOIN roles AS r ON r.id_role = u.role_id
+         WHERE u.email = $1
+         LIMIT 1`,
+        [email],
+      )
+      account = rows[0] || null
+    }
+
+    const isAdmin = String(account?.role_name || '').trim().toLowerCase() === 'administrador'
     if (
       !account
       || Number(account.status) !== 1
@@ -101,8 +147,8 @@ router.post('/login', loginLimiter, async (request, response, next) => {
       return invalidCredentials(response, email, audience)
     }
     const user = await getPrincipal(account.id_user, audience)
-    issueSession(response, user)
-    return response.json({ user })
+    const token = issueSession(response, user)
+    return response.json({ user, token })
   } catch (error) {
     return next(error)
   }
@@ -281,8 +327,8 @@ router.post('/verify-otp', loginLimiter, async (request, response, next) => {
     })
 
     const user = await getPrincipal(verifiedClient.id_client, 'client')
-    issueSession(response, user)
-    return response.json({ user })
+    const token = issueSession(response, user)
+    return response.json({ user, token })
   } catch (error) {
     return next(error)
   }
@@ -298,7 +344,7 @@ router.post('/resend-otp', loginLimiter, async (request, response, next) => {
       'SELECT name_or_business_name, status FROM clients WHERE email = $1 LIMIT 1',
       [email],
     )
-    const client = rows
+    const client = rows[0]
     if (!client) {
       return response.status(404).json({ error: 'No existe un registro pendiente con ese correo.' })
     }

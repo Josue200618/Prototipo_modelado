@@ -649,6 +649,9 @@ async function saveOrder(connection, input, user, id = null) {
     : parsePrice(input.totalValue ?? input.total)
   const payment = String(input.payment ?? input.paymentMethod ?? input.payment_method ?? '').trim() || null
   const receiptUrl = String(input.receiptUrl ?? input.comprobante_url ?? input.receipt_url ?? '').trim() || null
+  const hasAdminNotes = Object.prototype.hasOwnProperty.call(input, 'adminNotes')
+    || Object.prototype.hasOwnProperty.call(input, 'admin_notes')
+  const adminNotes = String(input.adminNotes ?? input.admin_notes ?? '').trim() || null
   const status = statusValue(input.status, 'Pedido pendiente')
   if (!VALID_ORDER_STATUSES.includes(status)) throw badRequest('El estado del pedido no es válido.')
 
@@ -663,16 +666,18 @@ async function saveOrder(connection, input, user, id = null) {
   if (id) {
     const result = await connection.query(
       `UPDATE orders SET client_id = $1, order_date = $2, status = $3, total = $4,
-       payment_method = $5, receipt_url = $6 WHERE id_order = $7`,
-      [resolvedClientId, date, status, total, payment, receiptUrl, id],
+       payment_method = $5, receipt_url = $6,
+       admin_notes = CASE WHEN $7 THEN $8 ELSE admin_notes END
+       WHERE id_order = $9`,
+      [resolvedClientId, date, status, total, payment, receiptUrl, hasAdminNotes, adminNotes, id],
     )
     if (!result.rowCount) throw notFound('El pedido no existe.')
   } else {
     const { rows } = await connection.query(
-      `INSERT INTO orders (client_id, order_date, status, total, payment_method, receipt_url)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO orders (client_id, order_date, status, total, payment_method, receipt_url, admin_notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id_order`,
-      [resolvedClientId, date, status, total, payment, receiptUrl],
+      [resolvedClientId, date, status, total, payment, receiptUrl, adminNotes],
     )
     id = rows.id_order
   }
