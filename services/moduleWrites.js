@@ -521,19 +521,36 @@ async function saveClient(connection, input, id = null) {
   const department = required(client.department, 'El departamento')
   const municipality = required(client.municipality, 'El municipio')
   const address = required(client.address, 'La dirección')
-  const status = statusNumber(input.status ?? input.estado ?? 1)
+  const hasStatus = input.status !== undefined || input.estado !== undefined
+  const status = hasStatus ? statusNumber(input.status ?? input.estado) : 1
   const password = input.password ?? input.clave
   if (password && String(password).length < 8) throw badRequest('La contraseña debe tener al menos 8 caracteres.')
   const passwordHash = password ? await bcrypt.hash(String(password), 12) : null
   const values = [personType, documentType, documentNumber, name, phone, email, department, municipality, address]
   if (id) {
-    const params = [...values, status, ...(passwordHash ? [passwordHash] : []), id]
-    const whereParamIndex = params.length
+    const assignments = [
+      'person_type = $1',
+      'document_type = $2',
+      'document_number = $3',
+      'name_or_business_name = $4',
+      'phone = $5',
+      'email = $6',
+      'department = $7',
+      'municipality = $8',
+      'delivery_address = $9',
+    ]
+    const params = [...values]
+    if (hasStatus) {
+      params.push(status)
+      assignments.push(`status = $${params.length}`)
+    }
+    if (passwordHash) {
+      params.push(passwordHash)
+      assignments.push(`password_hash = $${params.length}`)
+    }
+    params.push(id)
     const result = await connection.query(
-      `UPDATE clients SET person_type = $1, document_type = $2, document_number = $3,
-       name_or_business_name = $4, phone = $5, email = $6, department = $7, municipality = $8,
-       delivery_address = $9, status = $10${passwordHash ? ', password_hash = $11' : ''}
-       WHERE id_client = $${whereParamIndex}`,
+      `UPDATE clients SET ${assignments.join(', ')} WHERE id_client = $${params.length}`,
       params,
     )
     if (!result.rowCount) throw notFound('El cliente no existe.')
@@ -1087,7 +1104,8 @@ export async function createClientOrder(input, user) {
        RETURNING id_order`,
       [user.id, total, paymentMethod],
     )
-    const orderId = orderRows.id_order
+    const orderId = orderRows[0]?.id_order
+    if (!orderId) throw new Error('No se pudo obtener el identificador del pedido creado.')
     for (const item of orderItems) {
       await connection.query(
         `INSERT INTO order_details (order_id, product_id, unit_price, quantity)

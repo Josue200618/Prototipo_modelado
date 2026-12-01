@@ -385,14 +385,14 @@ router.post('/recover', loginLimiter, async (request, response, next) => {
       'SELECT name_or_business_name AS name FROM clients WHERE email = $1 AND status = 1 LIMIT 1',
       [email],
     )
-    const { rows: users } = !clients
+    const { rows: users } = !clients[0]
       ? await pool.query(
         'SELECT first_name AS name FROM users WHERE email = $1 AND status = 1 LIMIT 1',
         [email],
       )
       : { rows: [] }
 
-    const account = clients || users
+    const account = clients[0] || users[0]
     if (account) {
       const code = generateSixDigitCode()
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000)
@@ -429,7 +429,7 @@ router.post('/reset-password', loginLimiter, async (request, response, next) => 
 
   try {
     const passwordHash = await bcrypt.hash(newPassword, 12)
-    await withTransaction(async (connection) => {
+    const outcome = await withTransaction(async (connection) => {
       const { rows } = await connection.query(
         `SELECT id_code, code, attempts, expires_at
          FROM verification_codes
@@ -439,13 +439,13 @@ router.post('/reset-password', loginLimiter, async (request, response, next) => 
          FOR UPDATE`,
         [email],
       )
-      const record = rows
+      const record = rows[0]
       if (!record || Number(record.attempts) >= 5 || new Date(record.expires_at) < new Date()) {
-        throw Object.assign(new Error('El código es inválido, expiró o superó los intentos permitidos.'), { status: 400 })
+        return { error: 'El código es inválido, expiró o superó los intentos permitidos.' }
       }
       if (record.code !== code) {
         await connection.query('UPDATE verification_codes SET attempts = attempts + 1 WHERE id_code = $1', [record.id_code])
-        throw Object.assign(new Error('El código de recuperación es incorrecto.'), { status: 400 })
+        return { error: 'El código de recuperación es incorrecto.' }
       }
 
       const clientRes = await connection.query(
@@ -459,8 +459,12 @@ router.post('/reset-password', loginLimiter, async (request, response, next) => 
         )
       }
       await connection.query('DELETE FROM verification_codes WHERE id_code = $1', [record.id_code])
+      return { error: null }
     })
 
+    if (outcome.error) {
+      throw Object.assign(new Error(outcome.error), { status: 400 })
+    }
     return response.json({ message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.' })
   } catch (error) {
     return next(error)

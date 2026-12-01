@@ -16,7 +16,11 @@ process.env.NODE_ENV = 'test'
 
 const { pool } = await import('../db.js')
 const { default: authRouter } = await import('../routes/auth.js')
-const { saveModuleRecord } = await import('../services/moduleWrites.js')
+const {
+  createClientOrder,
+  saveModuleRecord,
+  updateClientProfile,
+} = await import('../services/moduleWrites.js')
 const { listModules } = await import('../services/modulesService.js')
 
 const testPassword = 'test-password-123'
@@ -38,6 +42,20 @@ pool.query = async (query, values = []) => {
   if (sql.includes('SELECT id_client, email, password_hash, status FROM clients')) {
     return {
       rows: currentClientAccount?.email === email ? [currentClientAccount] : [],
+    }
+  }
+  if (sql.includes('SELECT name_or_business_name AS name FROM clients')) {
+    return {
+      rows: currentClientAccount?.email === email
+        ? [{ name: currentClientProfile?.name_or_business_name }]
+        : [],
+    }
+  }
+  if (sql.includes('SELECT first_name AS name FROM users')) {
+    return {
+      rows: currentUserAccount?.email === email
+        ? [{ name: currentUserProfile?.first_name }]
+        : [],
     }
   }
   if (sql.includes('SELECT u.id_user, u.email, u.first_name')) {
@@ -270,5 +288,237 @@ test('order listings expose the saved admin notes', async () => {
     assert.equal(modules.orders[0].adminNotes, 'Confirmar horario de entrega')
   } finally {
     pool.query = originalQuery
+  }
+})
+
+test('password recovery finds user accounts and accepts the issued code', async () => {
+  const email = 'admin-recovery@example.test'
+  setUserAccount('Administrador', email)
+  let recoveryRecord = null
+  let updatedUserHash = null
+  let sentEmail = null
+  const originalConnect = pool.connect
+  const originalFetch = globalThis.fetch
+  const previousApiKey = process.env.BREVO_API_KEY
+  const previousSender = process.env.BREVO_SENDER_EMAIL
+
+  process.env.BREVO_API_KEY = 'test-key'
+  process.env.BREVO_SENDER_EMAIL = 'test@example.test'
+  globalThis.fetch = async (url, options) => {
+    sentEmail = JSON.parse(options.body)
+    return { ok: true, json: async () => ({ messageId: 'test-message' }) }
+  }
+  pool.connect = async () => ({
+    async query(query, values = []) {
+      const sql = query.replace(/\s+/g, ' ')
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] }
+      if (sql.startsWith('DELETE FROM verification_codes WHERE email')) {
+        return { rows: [] }
+      }
+      if (sql.startsWith('INSERT INTO verification_codes')) {
+        recoveryRecord = {
+          id_code: 77,
+          code: values[1],
+          attempts: 0,
+          expires_at: values[2],
+        }
+        return { rows: [] }
+      }
+      if (sql.includes('SELECT id_code, code, attempts, expires_at')) {
+        return { rows: recoveryRecord ? [recoveryRecord] : [] }
+      }
+      if (sql.startsWith('UPDATE verification_codes SET attempts')) {
+        recoveryRecord.attempts += 1
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('UPDATE clients SET password_hash')) {
+        return { rowCount: 0, rows: [] }
+      }
+      if (sql.startsWith('UPDATE users SET password_hash')) {
+        updatedUserHash = values[0]
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('DELETE FROM verification_codes WHERE id_code')) {
+        recoveryRecord = null
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected recovery transaction query: ${sql}`)
+    },
+    release() {},
+  })
+
+  try {
+    const recoverResponse = await originalFetch(`${baseUrl}/recover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    })
+    assert.equal(recoverResponse.status, 200)
+    assert.match(sentEmail.htmlContent, /Recuperación de contraseña/)
+    assert.ok(recoveryRecord?.code)
+
+    const invalidCodeResponse = await originalFetch(`${baseUrl}/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        code: '000000',
+        newPassword: 'new-test-password',
+      }),
+    })
+    assert.equal(invalidCodeResponse.status, 400)
+    assert.equal(recoveryRecord.attempts, 1)
+
+    const resetResponse = await originalFetch(`${baseUrl}/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        code: recoveryRecord.code,
+        newPassword: 'new-test-password',
+      }),
+    })
+    assert.equal(resetResponse.status, 200)
+    assert.equal(await bcrypt.compare('new-test-password', updatedUserHash), true)
+  } finally {
+    pool.connect = originalConnect
+    globalThis.fetch = originalFetch
+    if (previousApiKey === undefined) delete process.env.BREVO_API_KEY
+    else process.env.BREVO_API_KEY = previousApiKey
+    if (previousSender === undefined) delete process.env.BREVO_SENDER_EMAIL
+    else process.env.BREVO_SENDER_EMAIL = previousSender
+  }
+})
+
+test('client order creation uses the returned database order id', async () => {
+  const calls = []
+  const originalConnect = pool.connect
+  const originalFetch = globalThis.fetch
+  const previousApiKey = process.env.BREVO_API_KEY
+  const previousSender = process.env.BREVO_SENDER_EMAIL
+  process.env.BREVO_API_KEY = 'test-key'
+  process.env.BREVO_SENDER_EMAIL = 'test@example.test'
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ messageId: 'test-message' }),
+  })
+
+  pool.connect = async () => ({
+    async query(query, values = []) {
+      const sql = query.replace(/\s+/g, ' ')
+      calls.push({ sql, values })
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] }
+      if (sql.startsWith('SELECT p.id_product, p.name, p.base_price')) {
+        return {
+          rows: [{
+            id_product: 7,
+            name: 'Mesa artesanal',
+            base_price: '85000',
+            stock: 5,
+            status: 1,
+          }],
+        }
+      }
+      if (sql.startsWith('INSERT INTO orders')) {
+        return { rows: [{ id_order: 50 }] }
+      }
+      if (sql.startsWith('INSERT INTO notifications')) {
+        return {
+          rows: [{
+            id_notification: 10,
+            recipient_type: values[0],
+            client_id: values[1],
+            category: values[2],
+            message: values[3],
+            related_id: values[4],
+            is_read: 0,
+            created_at: new Date(),
+          }],
+        }
+      }
+      return { rows: [], rowCount: 1 }
+    },
+    release() {},
+  })
+
+  try {
+    const order = await createClientOrder(
+      {
+        items: [{ id: 'PRD-007', quantity: 2 }],
+        paymentMethod: 'Transferencia',
+        department: 'Antioquia',
+        municipality: 'Medellín',
+        address: 'Calle de prueba',
+      },
+      { id: 27, name: 'Cliente de prueba', email: 'client@example.test' },
+    )
+
+    assert.equal(order.id, 'PED-050')
+    assert.equal(order.totalValue, 170000)
+    assert.ok(calls.some(({ sql, values }) => (
+      sql.startsWith('INSERT INTO order_details') && values[0] === 50
+    )))
+  } finally {
+    pool.connect = originalConnect
+    globalThis.fetch = originalFetch
+    if (previousApiKey === undefined) delete process.env.BREVO_API_KEY
+    else process.env.BREVO_API_KEY = previousApiKey
+    if (previousSender === undefined) delete process.env.BREVO_SENDER_EMAIL
+    else process.env.BREVO_SENDER_EMAIL = previousSender
+  }
+})
+
+test('client profile updates do not reactivate an account by default', async () => {
+  let updateQuery = null
+  const originalConnect = pool.connect
+  pool.connect = async () => ({
+    async query(query, values = []) {
+      const sql = query.replace(/\s+/g, ' ')
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] }
+      if (sql.startsWith('UPDATE clients SET')) {
+        updateQuery = { sql, values }
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('INSERT INTO notifications')) {
+        return {
+          rows: [{
+            id_notification: 11,
+            recipient_type: values[0],
+            client_id: values[1],
+            category: values[2],
+            message: values[3],
+            related_id: values[4],
+            is_read: 0,
+            created_at: new Date(),
+          }],
+        }
+      }
+      throw new Error(`Unexpected client profile query: ${sql}`)
+    },
+    release() {},
+  })
+
+  try {
+    const result = await updateClientProfile(
+      'CLI-027',
+      {
+        personType: 'Natural',
+        documentType: 'CC',
+        documentNumber: '12345678',
+        name: 'Cliente de prueba',
+        phone: '3000000000',
+        email: 'client@example.test',
+        department: 'Antioquia',
+        municipality: 'Medellín',
+        address: 'Calle de prueba',
+      },
+      { id: 27, audience: 'client' },
+    )
+
+    assert.equal(result, 'CLI-027')
+    assert.ok(updateQuery)
+    assert.doesNotMatch(updateQuery.sql, /status\s*=/)
+  } finally {
+    pool.connect = originalConnect
   }
 })
