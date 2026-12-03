@@ -35,22 +35,28 @@ export function normalizedOrderPaymentStatus(order) {
   return 'PENDING'
 }
 
-function safeText(value) {
-  return typeof value === 'string'
-    ? value.replace(/[\r\n]/g, ' ').slice(0, 200)
-    : undefined
+const errorFields = new Set([
+  'cause', 'causes', 'code', 'description', 'details', 'error', 'errors',
+  'field', 'hint', 'message', 'parameter', 'path', 'property', 'reason',
+  'request_id', 'requestid', 'status', 'type', 'validation',
+])
+
+function safeErrorValue(value, depth = 0) {
+  if (typeof value === 'string') return value.replace(/[\r\n]/g, ' ').slice(0, 300)
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value
+  if (depth >= 6) return '[truncated]'
+  if (Array.isArray(value)) return value.slice(0, 5).map((item) => safeErrorValue(item, depth + 1))
+  if (!value || typeof value !== 'object') return undefined
+
+  const entries = Object.entries(value)
+  const selected = entries.filter(([key]) => errorFields.has(key.toLowerCase()))
+  if (!selected.length) return { responseKeys: entries.slice(0, 20).map(([key]) => key.slice(0, 80)) }
+  return Object.fromEntries(selected.slice(0, 20).map(([key, item]) => [
+    key,
+    safeErrorValue(item, depth + 1),
+  ]))
 }
 
 export function summarizeMercadoPagoError(payload) {
-  const causes = Array.isArray(payload?.cause)
-    ? payload.cause.slice(0, 5).map((cause) => ({
-      code: safeText(String(cause?.code || '')),
-      description: safeText(cause?.description),
-    }))
-    : []
-  return {
-    error: safeText(payload?.error),
-    message: safeText(payload?.message),
-    causes,
-  }
+  return safeErrorValue(payload)
 }

@@ -80,8 +80,7 @@ async function mercadoPagoRequest(path, { method = 'GET', body, headers = {} } =
       ? 'Mercado Pago rechazó las credenciales configuradas en el backend.'
       : 'Mercado Pago no pudo completar la operación. Revisa la configuración e inténtalo nuevamente.'
     console.error(
-      `Mercado Pago respondió HTTP ${response.status} a ${method} ${path}.`,
-      summarizeMercadoPagoError(payload),
+      `Mercado Pago respondió HTTP ${response.status} a ${method} ${path}: ${JSON.stringify(summarizeMercadoPagoError(payload))}`,
     )
     throw paymentError(message, response.status >= 500 ? 502 : 400)
   }

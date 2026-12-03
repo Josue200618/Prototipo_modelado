@@ -43,15 +43,20 @@ test('maps Checkout Pro Orders statuses to the payment states used by the app', 
   assert.equal(normalizedOrderPaymentStatus({ status: 'charged_back', status_detail: 'in_process' }), 'CHARGED_BACK')
 })
 
-test('summarizes Mercado Pago errors without logging arbitrary response data', () => {
+test('summarizes nested Mercado Pago errors without logging arbitrary response data', () => {
   assert.deepEqual(summarizeMercadoPagoError({
-    error: 'bad_request',
-    message: 'Invalid order',
-    cause: [{ code: 'unsupported_properties', description: 'callback_url is not supported' }],
-    access_token: 'must-not-be-logged',
+    errors: [{
+      error: 'bad_request',
+      message: 'Invalid order',
+      cause: [{ code: 'unsupported_properties', description: 'an unknown field is not supported' }],
+      access_token: 'must-not-be-logged',
+    }],
+    payer: { email: 'must-not-be-logged' },
   }), {
-    error: 'bad_request',
-    message: 'Invalid order',
-    causes: [{ code: 'unsupported_properties', description: 'callback_url is not supported' }],
+    errors: [{
+      error: 'bad_request',
+      message: 'Invalid order',
+      cause: [{ code: 'unsupported_properties', description: 'an unknown field is not supported' }],
+    }],
   })
 })
