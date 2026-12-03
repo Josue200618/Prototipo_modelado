@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
+import express from 'express'
 import { test } from 'node:test'
+import {
+  makeMobileReturnLink,
+  makeReturnUrl,
+} from '../services/mercadoPagoPayments.js'
+import paymentsRouter from '../routes/payments.js'
 import {
   formatColombianAmount,
   normalizedOrderPaymentStatus,
@@ -49,6 +55,56 @@ test('formats COP order amounts as whole peso strings', () => {
   assert.equal(formatColombianAmount(100.6), '101')
   assert.throws(() => formatColombianAmount('NaN'), { status: 400 })
   assert.throws(() => formatColombianAmount(0), { status: 400 })
+})
+
+test('builds a secure HTTPS payment return URL for the mobile redirect route', () => {
+  assert.equal(
+    makeReturnUrl('LCP0123456789ABCDEF0123456789ABCDEF', 'https://api.example.com'),
+    'https://api.example.com/api/payments/mercadopago/return?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF',
+  )
+  assert.throws(
+    () => makeReturnUrl('invalid-reference', 'https://api.example.com'),
+    { status: 400 },
+  )
+  assert.throws(
+    () => makeReturnUrl('LCP0123456789ABCDEF0123456789ABCDEF', ''),
+    { status: 503 },
+  )
+})
+
+test('creates only Lacombalpalo app links for valid payment references', () => {
+  assert.equal(
+    makeMobileReturnLink('LCP0123456789ABCDEF0123456789ABCDEF'),
+    'lacombalpalo://payment-return?reference=LCP0123456789ABCDEF0123456789ABCDEF',
+  )
+  assert.throws(() => makeMobileReturnLink('https://attacker.example'), {
+    status: 400,
+  })
+})
+
+test('payment return endpoint redirects only valid references to the app', async (context) => {
+  const app = express()
+  app.use('/api/payments', paymentsRouter)
+  const server = app.listen(0)
+  await new Promise((resolve) => server.once('listening', resolve))
+  context.after(() => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  }))
+
+  const address = server.address()
+  const baseUrl = `http://127.0.0.1:${address.port}/api/payments/mercadopago/return`
+  const validResponse = await fetch(
+    `${baseUrl}?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF`,
+    { redirect: 'manual' },
+  )
+  assert.equal(validResponse.status, 302)
+  assert.equal(
+    validResponse.headers.get('location'),
+    'lacombalpalo://payment-return?reference=LCP0123456789ABCDEF0123456789ABCDEF',
+  )
+
+  const invalidResponse = await fetch(`${baseUrl}?payment_reference=invalid`)
+  assert.equal(invalidResponse.status, 400)
 })
 
 test('summarizes nested Mercado Pago errors without logging arbitrary response data', () => {

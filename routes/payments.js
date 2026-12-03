@@ -4,6 +4,7 @@ import { parseSingleImage } from '../middleware/imageUpload.js'
 import {
   createMercadoPagoClientOrder,
   getClientMercadoPagoPayment,
+  makeMobileReturnLink,
   processMercadoPagoWebhook,
   retryClientMercadoPagoPayment,
   saveClientPaymentProof,
@@ -18,6 +19,16 @@ router.post('/mercadopago/webhook', async (request, response, next) => {
   } catch (error) {
     next(error)
   }
+})
+
+router.get('/mercadopago/return', (request, response) => {
+  const reference = String(request.query.payment_reference || '')
+  if (!/^LCP[A-F0-9]{32}$/.test(reference)) {
+    response.status(400).send('La referencia del pago no es válida.')
+    return
+  }
+
+  response.redirect(302, makeMobileReturnLink(reference))
 })
 
 router.use(requireAuth, requireAudience('client'))

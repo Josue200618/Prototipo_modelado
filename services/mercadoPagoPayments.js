@@ -28,28 +28,11 @@ function getConfig() {
   const environment = mercadoPagoEnvironment()
   const accessToken = process.env.MERCADOPAGO_ACCESS_TOKEN
   const webhookSecret = process.env.MERCADOPAGO_WEBHOOK_SECRET
-  const appUrlValue = process.env.APP_BASE_URL
   if (!accessToken || !webhookSecret) {
     throw paymentError('Configura MERCADOPAGO_ACCESS_TOKEN y MERCADOPAGO_WEBHOOK_SECRET en las variables privadas del backend.', 503)
   }
-  if (!appUrlValue) {
-    throw paymentError('Configura APP_BASE_URL en el backend.', 503)
-  }
 
-  let appUrl
-  try {
-    appUrl = new URL(appUrlValue)
-  } catch {
-    throw paymentError('APP_BASE_URL debe ser una URL válida.', 503)
-  }
-  if (!['http:', 'https:'].includes(appUrl.protocol)) {
-    throw paymentError('APP_BASE_URL debe usar HTTP o HTTPS.', 503)
-  }
-  if (environment === 'production' && appUrl.protocol !== 'https:') {
-    throw paymentError('APP_BASE_URL debe usar HTTPS en producción.', 503)
-  }
-
-  return { environment, accessToken, webhookSecret, appUrl }
+  return { environment, accessToken, webhookSecret }
 }
 
 async function mercadoPagoRequest(path, { method = 'GET', body, headers = {} } = {}) {
@@ -92,16 +75,47 @@ function makeReference() {
   return `LCP${randomUUID().replace(/-/g, '').toUpperCase()}`
 }
 
-function makeReturnUrl(appUrl, reference) {
-  const returnUrl = new URL('/cliente', appUrl)
-  returnUrl.searchParams.set('view', 'orders')
+export function makeReturnUrl(reference, baseUrl = process.env.PAYMENT_RETURN_BASE_URL || process.env.RENDER_EXTERNAL_URL) {
+  if (!/^LCP[A-F0-9]{32}$/.test(reference)) {
+    throw paymentError('La referencia de pago no es válida.', 400)
+  }
+  if (!baseUrl) {
+    throw paymentError('Configura PAYMENT_RETURN_BASE_URL o usa el dominio público de Render para el retorno móvil.', 503)
+  }
+
+  let returnBaseUrl
+  try {
+    returnBaseUrl = new URL(baseUrl)
+  } catch {
+    throw paymentError('PAYMENT_RETURN_BASE_URL debe ser una URL válida.', 503)
+  }
+  if (!['http:', 'https:'].includes(returnBaseUrl.protocol)) {
+    throw paymentError('PAYMENT_RETURN_BASE_URL debe usar HTTP o HTTPS.', 503)
+  }
+  if (returnBaseUrl.username || returnBaseUrl.password) {
+    throw paymentError('PAYMENT_RETURN_BASE_URL no puede contener credenciales.', 503)
+  }
+  if (mercadoPagoEnvironment() === 'production' && returnBaseUrl.protocol !== 'https:') {
+    throw paymentError('PAYMENT_RETURN_BASE_URL debe usar HTTPS en producción.', 503)
+  }
+
+  const returnUrl = new URL('/api/payments/mercadopago/return', returnBaseUrl)
   returnUrl.searchParams.set('payment_reference', reference)
   return returnUrl.toString()
 }
 
+export function makeMobileReturnLink(reference) {
+  if (!/^LCP[A-F0-9]{32}$/.test(reference)) {
+    throw paymentError('La referencia de pago no es válida.', 400)
+  }
+  const mobileUrl = new URL('lacombalpalo://payment-return')
+  mobileUrl.searchParams.set('reference', reference)
+  return mobileUrl.toString()
+}
+
 async function createMercadoPagoOrder({ reference, items, user, total }) {
-  const { appUrl } = getConfig()
-  const returnUrl = makeReturnUrl(appUrl, reference)
+  getConfig()
+  const returnUrl = makeReturnUrl(reference)
   const order = await mercadoPagoRequest('/v1/orders', {
     method: 'POST',
     headers: {
@@ -127,7 +141,7 @@ async function createMercadoPagoOrder({ reference, items, user, total }) {
           success_url: returnUrl,
           pending_url: returnUrl,
           failure_url: returnUrl,
-          ...(appUrl.protocol === 'https:' ? { auto_return: 'approved' } : {}),
+          ...(returnUrl.startsWith('https://') ? { auto_return: 'approved' } : {}),
         },
       },
     },
@@ -345,7 +359,7 @@ export async function processMercadoPagoWebhook(request) {
 
 export async function getClientMercadoPagoPayment(reference, user) {
   const { rows } = await pool.query(
-    `SELECT id_order, payment_status, payment_transaction_id
+    `SELECT id_order, payment_status, payment_transaction_id, payment_receipt_url
      FROM orders WHERE payment_reference = $1 AND client_id = $2 LIMIT 1`,
     [reference, user.id],
   )
@@ -355,6 +369,7 @@ export async function getClientMercadoPagoPayment(reference, user) {
     orderId: formatId('orders', order.id_order),
     paymentStatus: order.payment_status,
     transactionId: order.payment_transaction_id,
+    paymentReceiptUrl: order.payment_receipt_url || '',
   }
 }
 
