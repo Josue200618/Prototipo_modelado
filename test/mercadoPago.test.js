@@ -99,7 +99,12 @@ test('payment return endpoint opens the app and provides a fallback link', async
     `${baseUrl}?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF`,
   )
   assert.equal(validResponse.status, 200)
-  assert.match(await validResponse.text(), /href="lacombalpalo:\/\/payment-return\?reference=LCP0123456789ABCDEF0123456789ABCDEF"/)
+  const returnPage = await validResponse.text()
+  assert.match(returnPage, /href="lacombalpalo:\/\/payment-return\?reference=LCP0123456789ABCDEF0123456789ABCDEF"/)
+  assert.match(
+    returnPage,
+    /intent:\/\/payment-return\?reference=LCP0123456789ABCDEF0123456789ABCDEF#Intent;scheme=lacombalpalo;package=com\.example\.api_flutter_;end/,
+  )
 
   const invalidResponse = await fetch(`${baseUrl}?payment_reference=invalid`)
   assert.equal(invalidResponse.status, 400)

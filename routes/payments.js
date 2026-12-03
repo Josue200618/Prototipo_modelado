@@ -29,6 +29,7 @@ router.get('/mercadopago/return', (request, response) => {
   }
 
   const mobileLink = makeMobileReturnLink(reference)
+  const androidIntentLink = `intent://payment-return?reference=${reference}#Intent;scheme=lacombalpalo;package=com.example.api_flutter_;end`
   response
     .set('Cache-Control', 'no-store')
     .set(
@@ -47,9 +48,15 @@ router.get('/mercadopago/return', (request, response) => {
   <main>
     <h1>Volver a Lacombalpalo</h1>
     <p>Estamos abriendo la aplicación. Si no se abre automáticamente, usa el botón.</p>
-    <a href="${mobileLink}">Abrir la aplicación</a>
+    <a id="open-app" href="${mobileLink}">Abrir la aplicación</a>
   </main>
-  <script>window.location.replace('${mobileLink}')</script>
+  <script>
+    const appLink = /Android/i.test(navigator.userAgent)
+      ? '${androidIntentLink}'
+      : '${mobileLink}';
+    document.getElementById('open-app').href = appLink;
+    window.location.replace(appLink);
+  </script>
 </body>
 </html>`)
 })
