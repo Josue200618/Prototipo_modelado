@@ -3,7 +3,11 @@ import { pool, withTransaction } from '../db.js'
 import { formatId, parseId } from '../domain.js'
 import { createNotification } from './notificationsService.js'
 import { deleteCloudinaryImage, isCloudinaryConfigured, uploadImageBuffer } from './cloudinaryService.js'
-import { normalizedOrderPaymentStatus, verifyMercadoPagoWebhook } from './mercadoPagoService.js'
+import {
+  normalizedOrderPaymentStatus,
+  summarizeMercadoPagoError,
+  verifyMercadoPagoWebhook,
+} from './mercadoPagoService.js'
 
 const apiBaseUrl = 'https://api.mercadopago.com'
 
@@ -24,31 +28,27 @@ function getConfig() {
   const accessToken = process.env.MERCADOPAGO_ACCESS_TOKEN
   const webhookSecret = process.env.MERCADOPAGO_WEBHOOK_SECRET
   const appUrlValue = process.env.APP_BASE_URL
-  const notificationUrlValue = process.env.MERCADOPAGO_WEBHOOK_URL
-
   if (!accessToken || !webhookSecret) {
     throw paymentError('Configura MERCADOPAGO_ACCESS_TOKEN y MERCADOPAGO_WEBHOOK_SECRET en las variables privadas del backend.', 503)
   }
-  if (!appUrlValue || !notificationUrlValue) {
-    throw paymentError('Configura APP_BASE_URL y MERCADOPAGO_WEBHOOK_URL en el backend.', 503)
+  if (!appUrlValue) {
+    throw paymentError('Configura APP_BASE_URL en el backend.', 503)
   }
 
   let appUrl
-  let notificationUrl
   try {
     appUrl = new URL(appUrlValue)
-    notificationUrl = new URL(notificationUrlValue)
   } catch {
-    throw paymentError('APP_BASE_URL y MERCADOPAGO_WEBHOOK_URL deben ser URL válidas.', 503)
+    throw paymentError('APP_BASE_URL debe ser una URL válida.', 503)
   }
-  if (!['http:', 'https:'].includes(appUrl.protocol) || notificationUrl.protocol !== 'https:') {
-    throw paymentError('APP_BASE_URL debe usar HTTP o HTTPS y MERCADOPAGO_WEBHOOK_URL debe usar HTTPS.', 503)
+  if (!['http:', 'https:'].includes(appUrl.protocol)) {
+    throw paymentError('APP_BASE_URL debe usar HTTP o HTTPS.', 503)
   }
   if (environment === 'production' && appUrl.protocol !== 'https:') {
     throw paymentError('APP_BASE_URL debe usar HTTPS en producción.', 503)
   }
 
-  return { environment, accessToken, webhookSecret, appUrl, notificationUrl }
+  return { environment, accessToken, webhookSecret, appUrl }
 }
 
 async function mercadoPagoRequest(path, { method = 'GET', body, headers = {} } = {}) {
@@ -79,7 +79,10 @@ async function mercadoPagoRequest(path, { method = 'GET', body, headers = {} } =
     const message = response.status === 401 || response.status === 403
       ? 'Mercado Pago rechazó las credenciales configuradas en el backend.'
       : 'Mercado Pago no pudo completar la operación. Revisa la configuración e inténtalo nuevamente.'
-    console.error(`Mercado Pago respondió HTTP ${response.status} a ${method} ${path}.`)
+    console.error(
+      `Mercado Pago respondió HTTP ${response.status} a ${method} ${path}.`,
+      summarizeMercadoPagoError(payload),
+    )
     throw paymentError(message, response.status >= 500 ? 502 : 400)
   }
   return payload
@@ -97,7 +100,7 @@ function makeReturnUrl(appUrl, reference) {
 }
 
 async function createMercadoPagoOrder({ reference, items, user, total }) {
-  const { appUrl, notificationUrl } = getConfig()
+  const { appUrl } = getConfig()
   const returnUrl = makeReturnUrl(appUrl, reference)
   const order = await mercadoPagoRequest('/v1/orders', {
     method: 'POST',
@@ -121,7 +124,6 @@ async function createMercadoPagoOrder({ reference, items, user, total }) {
       config: {
         statement_descriptor: 'LACOMBALPALO',
         online: {
-          callback_url: notificationUrl.toString(),
           success_url: returnUrl,
           pending_url: returnUrl,
           failure_url: returnUrl,

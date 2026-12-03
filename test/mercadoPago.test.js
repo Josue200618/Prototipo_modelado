@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { test } from 'node:test'
-import { normalizedOrderPaymentStatus, verifyMercadoPagoWebhook } from '../services/mercadoPagoService.js'
+import {
+  normalizedOrderPaymentStatus,
+  summarizeMercadoPagoError,
+  verifyMercadoPagoWebhook,
+} from '../services/mercadoPagoService.js'
 
 test('validates Mercado Pago webhook signatures using the documented manifest', () => {
   const secret = 'webhook-secret'
@@ -37,4 +41,17 @@ test('maps Checkout Pro Orders statuses to the payment states used by the app', 
   assert.equal(normalizedOrderPaymentStatus({ status: 'failed', status_detail: 'failed' }), 'DECLINED')
   assert.equal(normalizedOrderPaymentStatus({ status: 'refunded', status_detail: 'refunded' }), 'REFUNDED')
   assert.equal(normalizedOrderPaymentStatus({ status: 'charged_back', status_detail: 'in_process' }), 'CHARGED_BACK')
+})
+
+test('summarizes Mercado Pago errors without logging arbitrary response data', () => {
+  assert.deepEqual(summarizeMercadoPagoError({
+    error: 'bad_request',
+    message: 'Invalid order',
+    cause: [{ code: 'unsupported_properties', description: 'callback_url is not supported' }],
+    access_token: 'must-not-be-logged',
+  }), {
+    error: 'bad_request',
+    message: 'Invalid order',
+    causes: [{ code: 'unsupported_properties', description: 'callback_url is not supported' }],
+  })
 })

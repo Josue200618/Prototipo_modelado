@@ -34,3 +34,23 @@ export function normalizedOrderPaymentStatus(order) {
   if (status === 'failed') return 'DECLINED'
   return 'PENDING'
 }
+
+function safeText(value) {
+  return typeof value === 'string'
+    ? value.replace(/[\r\n]/g, ' ').slice(0, 200)
+    : undefined
+}
+
+export function summarizeMercadoPagoError(payload) {
+  const causes = Array.isArray(payload?.cause)
+    ? payload.cause.slice(0, 5).map((cause) => ({
+      code: safeText(String(cause?.code || '')),
+      description: safeText(cause?.description),
+    }))
+    : []
+  return {
+    error: safeText(payload?.error),
+    message: safeText(payload?.message),
+    causes,
+  }
+}
