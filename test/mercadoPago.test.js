@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import express from 'express'
 import { test } from 'node:test'
+import { pool } from '../db.js'
 import {
+  getClientMercadoPagoPayment,
   makeMobileReturnLink,
   makeReturnUrl,
 } from '../services/mercadoPagoPayments.js'
@@ -82,7 +84,7 @@ test('creates only Lacombalpalo app links for valid payment references', () => {
   })
 })
 
-test('payment return endpoint redirects only valid references to the app', async (context) => {
+test('payment return endpoint opens the app and provides a fallback link', async (context) => {
   const app = express()
   app.use('/api/payments', paymentsRouter)
   const server = app.listen(0)
@@ -95,16 +97,110 @@ test('payment return endpoint redirects only valid references to the app', async
   const baseUrl = `http://127.0.0.1:${address.port}/api/payments/mercadopago/return`
   const validResponse = await fetch(
     `${baseUrl}?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF`,
-    { redirect: 'manual' },
   )
-  assert.equal(validResponse.status, 302)
-  assert.equal(
-    validResponse.headers.get('location'),
-    'lacombalpalo://payment-return?reference=LCP0123456789ABCDEF0123456789ABCDEF',
-  )
+  assert.equal(validResponse.status, 200)
+  assert.match(await validResponse.text(), /href="lacombalpalo:\/\/payment-return\?reference=LCP0123456789ABCDEF0123456789ABCDEF"/)
 
   const invalidResponse = await fetch(`${baseUrl}?payment_reference=invalid`)
   assert.equal(invalidResponse.status, 400)
+})
+
+test('payment status lookup reconciles an approved Mercado Pago order', async (context) => {
+  const originalQuery = pool.query
+  const originalConnect = pool.connect
+  const originalFetch = globalThis.fetch
+  const previousEnvironment = {
+    MERCADOPAGO_ENV: process.env.MERCADOPAGO_ENV,
+    MERCADOPAGO_ACCESS_TOKEN: process.env.MERCADOPAGO_ACCESS_TOKEN,
+    MERCADOPAGO_WEBHOOK_SECRET: process.env.MERCADOPAGO_WEBHOOK_SECRET,
+  }
+  const updateQueries = []
+  let lookupCount = 0
+
+  context.after(() => {
+    pool.query = originalQuery
+    pool.connect = originalConnect
+    globalThis.fetch = originalFetch
+    for (const [name, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+
+  process.env.MERCADOPAGO_ENV = 'test'
+  process.env.MERCADOPAGO_ACCESS_TOKEN = 'test-access-token'
+  process.env.MERCADOPAGO_WEBHOOK_SECRET = 'test-webhook-secret'
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      id: 'mp-order-123',
+      type: 'online',
+      processing_mode: 'manual',
+      external_reference: 'LCP0123456789ABCDEF0123456789ABCDEF',
+      status: 'processed',
+      status_detail: 'accredited',
+      total_amount: '770000.00',
+      total_paid_amount: '770000.00',
+      currency: 'COP',
+      transactions: { payments: [{ id: 'mp-payment-456' }] },
+    }),
+  })
+  pool.query = async () => {
+    lookupCount += 1
+    return {
+      rows: [{
+        id_order: 7,
+        payment_status: lookupCount === 1 ? 'PENDING' : 'APPROVED',
+        payment_transaction_id: lookupCount === 1 ? null : 'mp-payment-456',
+        payment_order_id: 'mp-order-123',
+        payment_receipt_url: '',
+      }],
+    }
+  }
+  pool.connect = async () => ({
+    query: async (query, values = []) => {
+      if (query.startsWith('UPDATE orders')) updateQueries.push({ query, values })
+      if (query.startsWith('INSERT INTO notifications')) {
+        return {
+          rows: [{
+            id_notification: 1,
+            category: values[2],
+            message: values[3],
+            recipient_type: values[0],
+            client_id: values[1],
+            related_id: values[4],
+            is_read: false,
+            created_at: new Date(),
+          }],
+        }
+      }
+      if (query.startsWith('SELECT id_order, client_id')) {
+        return {
+          rows: [{
+            id_order: 7,
+            client_id: 42,
+            total: 770000,
+            payment_status: 'PENDING',
+            payment_transaction_id: null,
+            payment_order_id: 'mp-order-123',
+          }],
+        }
+      }
+      return { rows: [] }
+    },
+    release() {},
+  })
+
+  const payment = await getClientMercadoPagoPayment(
+    'LCP0123456789ABCDEF0123456789ABCDEF',
+    { id: 42 },
+  )
+
+  assert.equal(payment.paymentStatus, 'APPROVED')
+  assert.equal(payment.transactionId, 'mp-payment-456')
+  assert.equal(updateQueries.length, 1)
+  assert.match(updateQueries[0].query, /CASE WHEN \$3::boolean/)
+  assert.deepEqual(updateQueries[0].values, ['APPROVED', 'mp-payment-456', true, 7])
 })
 
 test('summarizes nested Mercado Pago errors without logging arbitrary response data', () => {

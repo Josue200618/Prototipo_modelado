@@ -162,6 +162,86 @@ function getNotificationDataId(request) {
   )
 }
 
+async function synchronizeMercadoPagoOrder(mercadoPagoOrder) {
+  if (
+    mercadoPagoOrder.type !== 'online'
+    || mercadoPagoOrder.processing_mode !== 'manual'
+    || !mercadoPagoOrder.external_reference
+    || !mercadoPagoOrder.id
+  ) {
+    return { ignored: true }
+  }
+
+  const status = normalizedOrderPaymentStatus(mercadoPagoOrder)
+  if (status === 'PENDING') return { ignored: true }
+  const amountCents = Math.round(Number(mercadoPagoOrder.total_amount) * 100)
+  const paidAmountCents = Math.round(Number(mercadoPagoOrder.total_paid_amount) * 100)
+  if (
+    !Number.isSafeInteger(amountCents)
+    || !Number.isSafeInteger(paidAmountCents)
+    || mercadoPagoOrder.currency !== 'COP'
+    || (status === 'APPROVED' && paidAmountCents !== amountCents)
+  ) return { ignored: true }
+
+  const payments = mercadoPagoOrder.transactions?.payments
+  const rawTransactionId = Array.isArray(payments) && payments.length
+    ? payments[payments.length - 1].id
+    : null
+  const transactionId = rawTransactionId ? String(rawTransactionId) : null
+
+  return withTransaction(async (connection) => {
+    const { rows } = await connection.query(
+      `SELECT id_order, client_id, total, payment_status, payment_transaction_id, payment_order_id
+       FROM orders WHERE payment_reference = $1 FOR UPDATE`,
+      [String(mercadoPagoOrder.external_reference)],
+    )
+    const order = rows[0]
+    if (!order) throw paymentError('El pedido aún no está disponible para conciliar el Webhook.', 503)
+    if (String(order.payment_order_id) !== String(mercadoPagoOrder.id)) return { ignored: true }
+    if (Math.round(Number(order.total) * 100) !== amountCents) {
+      console.error(`El pago de Mercado Pago no coincide con el monto del pedido ${formatId('orders', order.id_order)}.`)
+      return { ignored: true }
+    }
+    if (order.payment_status === status) return { ignored: true }
+    if (
+      order.payment_status !== 'PENDING'
+      && !(order.payment_status === 'APPROVED' && ['REFUNDED', 'CHARGED_BACK'].includes(status))
+    ) return { ignored: true }
+
+    const approved = status === 'APPROVED'
+    await connection.query(
+      `UPDATE orders
+       SET payment_status = $1, payment_transaction_id = $2,
+           payment_paid_at = CASE WHEN $3::boolean THEN COALESCE(payment_paid_at, NOW()) ELSE payment_paid_at END,
+           payment_method = CASE WHEN $3::boolean THEN 'Mercado Pago' ELSE payment_method END
+       WHERE id_order = $4`,
+      [status, transactionId, approved, order.id_order],
+    )
+
+    const orderCode = formatId('orders', order.id_order)
+    const providerStatus = `${mercadoPagoOrder.status}${mercadoPagoOrder.status_detail ? ` (${mercadoPagoOrder.status_detail})` : ''}`
+    const message = approved
+      ? `Mercado Pago confirmó el pago del pedido ${orderCode}.`
+      : `El pago del pedido ${orderCode} tiene estado ${providerStatus} en Mercado Pago.`
+    await createNotification({
+      recipient: 'client',
+      clientId: order.client_id,
+      category: approved ? 'payment-approved' : 'payment-status',
+      message,
+      relatedId: orderCode,
+    }, connection)
+    await createNotification({
+      recipient: 'admin',
+      category: approved ? 'payment-approved' : 'payment-status',
+      message: approved
+        ? `Pago aprobado por Mercado Pago para el pedido ${orderCode}.`
+        : `Pago de Mercado Pago con estado ${providerStatus} para el pedido ${orderCode}.`,
+      relatedId: orderCode,
+    }, connection)
+    return { ignored: false }
+  })
+}
+
 export async function createMercadoPagoClientOrder(input, user) {
   getConfig()
   const items = Array.isArray(input.items) ? input.items : []
@@ -279,92 +359,25 @@ export async function processMercadoPagoWebhook(request) {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(dataId)) return { ignored: true }
 
   const mercadoPagoOrder = await mercadoPagoRequest(`/v1/orders/${encodeURIComponent(dataId)}`)
-  if (
-    mercadoPagoOrder.type !== 'online'
-    || mercadoPagoOrder.processing_mode !== 'manual'
-    || !mercadoPagoOrder.external_reference
-    || String(mercadoPagoOrder.id) !== dataId
-  ) {
-    return { ignored: true }
-  }
-
-  const status = normalizedOrderPaymentStatus(mercadoPagoOrder)
-  if (status === 'PENDING') return { ignored: true }
-  const amountCents = Math.round(Number(mercadoPagoOrder.total_amount) * 100)
-  const paidAmountCents = Math.round(Number(mercadoPagoOrder.total_paid_amount) * 100)
-  if (
-    !Number.isSafeInteger(amountCents)
-    || !Number.isSafeInteger(paidAmountCents)
-    || mercadoPagoOrder.currency !== 'COP'
-    || (status === 'APPROVED' && paidAmountCents !== amountCents)
-  ) return { ignored: true }
-  const payments = mercadoPagoOrder.transactions?.payments
-  const rawTransactionId = Array.isArray(payments) && payments.length
-    ? payments[payments.length - 1].id
-    : null
-  const transactionId = rawTransactionId ? String(rawTransactionId) : null
-
-  return withTransaction(async (connection) => {
-    const { rows } = await connection.query(
-      `SELECT id_order, client_id, total, payment_status, payment_transaction_id, payment_order_id
-       FROM orders WHERE payment_reference = $1 FOR UPDATE`,
-      [String(mercadoPagoOrder.external_reference)],
-    )
-    const order = rows[0]
-    if (!order) throw paymentError('El pedido aún no está disponible para conciliar el Webhook.', 503)
-    if (String(order.payment_order_id) !== String(mercadoPagoOrder.id)) return { ignored: true }
-    if (Math.round(Number(order.total) * 100) !== amountCents) {
-      console.error(`El pago de Mercado Pago no coincide con el monto del pedido ${formatId('orders', order.id_order)}.`)
-      return { ignored: true }
-    }
-    if (order.payment_status === status) return { ignored: true }
-    if (
-      order.payment_status !== 'PENDING'
-      && !(order.payment_status === 'APPROVED' && ['REFUNDED', 'CHARGED_BACK'].includes(status))
-    ) return { ignored: true }
-
-    await connection.query(
-      `UPDATE orders
-       SET payment_status = $1, payment_transaction_id = $2,
-           payment_paid_at = CASE WHEN $1 = 'APPROVED' THEN COALESCE(payment_paid_at, NOW()) ELSE payment_paid_at END,
-           payment_method = CASE WHEN $1 = 'APPROVED' THEN 'Mercado Pago' ELSE payment_method END
-       WHERE id_order = $3`,
-      [status, transactionId, order.id_order],
-    )
-
-    const orderCode = formatId('orders', order.id_order)
-    const approved = status === 'APPROVED'
-    const providerStatus = `${mercadoPagoOrder.status}${mercadoPagoOrder.status_detail ? ` (${mercadoPagoOrder.status_detail})` : ''}`
-    const message = approved
-      ? `Mercado Pago confirmó el pago del pedido ${orderCode}.`
-      : `El pago del pedido ${orderCode} tiene estado ${providerStatus} en Mercado Pago.`
-    await createNotification({
-      recipient: 'client',
-      clientId: order.client_id,
-      category: approved ? 'payment-approved' : 'payment-status',
-      message,
-      relatedId: orderCode,
-    }, connection)
-    await createNotification({
-      recipient: 'admin',
-      category: approved ? 'payment-approved' : 'payment-status',
-      message: approved
-        ? `Pago aprobado por Mercado Pago para el pedido ${orderCode}.`
-        : `Pago de Mercado Pago con estado ${providerStatus} para el pedido ${orderCode}.`,
-      relatedId: orderCode,
-    }, connection)
-    return { ignored: false }
-  })
+  if (String(mercadoPagoOrder.id) !== dataId) return { ignored: true }
+  return synchronizeMercadoPagoOrder(mercadoPagoOrder)
 }
 
 export async function getClientMercadoPagoPayment(reference, user) {
-  const { rows } = await pool.query(
-    `SELECT id_order, payment_status, payment_transaction_id, payment_receipt_url
-     FROM orders WHERE payment_reference = $1 AND client_id = $2 LIMIT 1`,
-    [reference, user.id],
-  )
-  const order = rows[0]
+  const paymentQuery = `SELECT id_order, payment_status, payment_transaction_id,
+                               payment_order_id, payment_receipt_url
+     FROM orders WHERE payment_reference = $1 AND client_id = $2 LIMIT 1`
+  const { rows } = await pool.query(paymentQuery, [reference, user.id])
+  let order = rows[0]
   if (!order) throw paymentError('No se encontró el pago para este cliente.', 404)
+  if (order.payment_status === 'PENDING' && order.payment_order_id) {
+    const mercadoPagoOrder = await mercadoPagoRequest(
+      `/v1/orders/${encodeURIComponent(order.payment_order_id)}`,
+    )
+    await synchronizeMercadoPagoOrder(mercadoPagoOrder)
+    const refreshed = await pool.query(paymentQuery, [reference, user.id])
+    order = refreshed.rows[0]
+  }
   return {
     orderId: formatId('orders', order.id_order),
     paymentStatus: order.payment_status,

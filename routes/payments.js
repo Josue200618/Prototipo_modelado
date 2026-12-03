@@ -28,7 +28,30 @@ router.get('/mercadopago/return', (request, response) => {
     return
   }
 
-  response.redirect(302, makeMobileReturnLink(reference))
+  const mobileLink = makeMobileReturnLink(reference)
+  response
+    .set('Cache-Control', 'no-store')
+    .set(
+      'Content-Security-Policy',
+      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    )
+    .type('html')
+    .send(`<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Volver a Lacombalpalo</title>
+</head>
+<body>
+  <main>
+    <h1>Volver a Lacombalpalo</h1>
+    <p>Estamos abriendo la aplicación. Si no se abre automáticamente, usa el botón.</p>
+    <a href="${mobileLink}">Abrir la aplicación</a>
+  </main>
+  <script>window.location.replace('${mobileLink}')</script>
+</body>
+</html>`)
 })
 
 router.use(requireAuth, requireAudience('client'))
