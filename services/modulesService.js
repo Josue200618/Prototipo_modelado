@@ -141,7 +141,7 @@ async function getProducts() {
   const { rows } = await pool.query(
     `SELECT p.id_product, p.name, p.description, p.base_price, p.stock, p.status,
             ${inCatalogCol},
-            c.name AS category, pi.image_url
+            c.name AS category, pi.image_url, pi.cloudinary_public_id
      FROM products AS p
      INNER JOIN product_categories AS c ON c.id_category = p.category_id
      LEFT JOIN product_images AS pi ON pi.product_id = p.id_product AND pi.is_primary = 1
@@ -156,6 +156,7 @@ async function getProducts() {
     priceValue: Number(row.base_price),
     stock: Number(row.stock),
     image: row.image_url || '',
+    imagePublicId: row.cloudinary_public_id || '',
     status: isActive(row.status),
     estado: Number(row.status),
     in_catalog: row.in_catalog !== undefined && row.in_catalog !== null ? Number(row.in_catalog) === 1 : true,
@@ -322,6 +323,7 @@ async function getOrders(user) {
   const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
   const { rows } = await pool.query(
     `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method, o.receipt_url, o.admin_notes,
+            o.payment_status, o.payment_reference, o.payment_receipt_url,
             c.name_or_business_name AS client_name, c.email AS client_email, c.phone AS client_phone,
             c.department, c.municipality, COALESCE(NULLIF(d.address, ''), c.delivery_address) AS address, d.scheduled_date
      FROM orders AS o
@@ -360,6 +362,9 @@ async function getOrders(user) {
       municipality: row.municipality || '',
       scheduledDate: row.scheduled_date,
       receiptUrl: row.receipt_url || '',
+      paymentStatus: row.payment_status || 'NOT_REQUIRED',
+      paymentReference: row.payment_reference || '',
+      paymentReceiptUrl: row.payment_receipt_url || '',
       adminNotes: row.admin_notes || '',
       receipt: {
         number: `COMP-${id}`,

@@ -1,36 +1,66 @@
 # Backend Prototipo - Lacombalpalo
 
-Servidor backend desarrollado en **Node.js + Express** para la plataforma artesanal **Lacombalpalo**. Gestiona autenticación con JWT en cookies HttpOnly, control de roles y permisos, y operaciones de base de datos MySQL para todos los módulos.
+Servidor backend desarrollado en **Node.js + Express + PostgreSQL** para la plataforma artesanal **Lacombalpalo**. Gestiona autenticación con JWT en cookies HttpOnly, control de roles y permisos, y operaciones de base de datos para todos los módulos.
 
 ## 🚀 Inicio rápido
 
 ### 1. Requisitos
 - Node.js v18+ instalado.
-- Servidor MySQL ejecutándose (puerto 3306 por defecto).
+- Servidor PostgreSQL accesible mediante las variables de entorno `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` y `DB_NAME`.
 - Base de datos importada mediante el script `Lacombalpalo.sql`.
 
 ### 2. Base de datos
-Abre **MySQL Workbench** (o phpMyAdmin / DBeaver) y ejecuta el archivo:
-`Lacombalpalo.sql` (incluido en esta carpeta y en el frontend).
-
-Este archivo crea automáticamente la base de datos `Lacombalpalo`, todas sus tablas, restricciones de integridad referencial, roles, permisos y los datos iniciales (usuarios, productos, proveedores, clientes, etc.).
+La instancia usada por este backend es PostgreSQL. El archivo `Lacombalpalo.sql` contiene DDL de MySQL y no debe ejecutarse directamente en PostgreSQL. La base desplegada debe tener el esquema PostgreSQL que usa este servidor.
 
 ### 3. Configuración (.env)
-El archivo `.env` ya está creado con los valores por defecto:
+Configura estas variables en el entorno del servicio (por ejemplo, Render) o en un `.env` local:
 ```env
 NODE_ENV=development
-API_PORT=3001
-API_HOST=127.0.0.1
+PORT=3000
 
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=root
+DB_HOST=
+DB_PORT=5432
+DB_USER=
 DB_PASSWORD=
 DB_NAME=Lacombalpalo
 
-JWT_SECRET=lacombalpalo_super_secret_jwt_key_2026_minimum_32_characters_length
+JWT_SECRET=<secreto-privado-de-al-menos-32-caracteres>
+
+MERCADOPAGO_ENV=test
+MERCADOPAGO_ACCESS_TOKEN=<token-de-prueba-privado>
+MERCADOPAGO_WEBHOOK_SECRET=<secreto-de-firma-de-webhooks>
+MERCADOPAGO_WEBHOOK_URL=https://<dominio-del-backend>/api/payments/mercadopago/webhook
+APP_BASE_URL=https://<dominio-del-frontend>
+
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+CLOUDINARY_MIGRATION_ALLOWED_HOSTS=images.unsplash.com
+
+AI_CHAT_API_URL=https://<proveedor-compatible-openai>/v1/chat/completions
+AI_CHAT_API_KEY=
+AI_CHAT_MODEL=
 ```
-> **Nota:** Si tu usuario de MySQL tiene contraseña, edita `DB_PASSWORD=tu_contraseña`.
+> Mantén los secretos solo en las variables privadas del backend. Nunca uses el prefijo `VITE_` para `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` ni `CLOUDINARY_API_SECRET`.
+
+Al iniciar, el backend agrega de forma idempotente las columnas requeridas para pagos y medios. También puedes aplicar manualmente `database/migrations/001_mercadopago_cloudinary.sql` a la base PostgreSQL.
+
+### Mercado Pago Checkout Pro Orders y comprobantes
+1. En Render, configura `MERCADOPAGO_ENV=test`, el Access Token de prueba, el secreto de firma generado para Webhooks y las URL públicas del frontend y del endpoint. Para operar con pagos reales, usa el Access Token de producción y `MERCADOPAGO_ENV=production`.
+2. En Tus integraciones de Mercado Pago, registra `MERCADOPAGO_WEBHOOK_URL` como URL HTTPS de notificaciones y activa el evento **Orders (Mercado Pago)**. La URL apunta a `/api/payments/mercadopago/webhook`; cada order también incluye esa dirección como `config.online.callback_url`.
+3. El backend crea las transacciones mediante `POST /v1/orders`, usa `X-Idempotency-Key` y redirige al comprador al `checkout_url`. Al recibir un Webhook firmado, consulta `GET /v1/orders/{id}` y solo actualiza el pedido si coinciden la referencia, la moneda y el monto.
+4. La URL de retorno del navegador no confirma un pago. El checkout alojado de Mercado Pago procesa el pago; Lacombalpalo no almacena datos de tarjeta. Los comprobantes opcionales en Cloudinary solo se aceptan después de la aprobación confirmada.
+
+### Cloudinary y migración de imágenes
+1. Configura `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` en las variables privadas del backend.
+2. Las imágenes nuevas se validan en el servidor (JPG, PNG o WebP; máximo 5 MB) y se guardan en Cloudinary. PostgreSQL conserva la URL segura y el identificador público.
+3. Para revisar las imágenes de productos existentes, ejecuta `npm run migrate:product-images`. Solo se consideran URLs HTTPS en los dominios exactos de `CLOUDINARY_MIGRATION_ALLOWED_HOSTS`.
+4. Después de revisar la vista previa, ejecuta `npm run migrate:product-images -- --apply` para migrarlas. El comando necesita conexión a la misma base PostgreSQL y credenciales Cloudinary.
+
+### Asistente de compra
+1. Configura `AI_CHAT_API_URL`, `AI_CHAT_API_KEY` y `AI_CHAT_MODEL` en el backend. El servicio debe aceptar el formato OpenAI Chat Completions y responder con `choices[0].message.content`.
+2. El endpoint móvil `POST /api/chat` limita el uso a 20 solicitudes por IP cada 15 minutos, valida el historial y añade el catálogo público vigente como contexto.
+3. La clave del proveedor se mantiene solo en variables privadas del backend. La aplicación móvil nunca recibe ni almacena esa clave.
 
 ### 4. Ejecutar el servidor
 Para iniciar el servidor:
@@ -41,7 +71,7 @@ O en modo desarrollo con reinicio automático al guardar cambios:
 ```bash
 npm run dev
 ```
-El servidor escuchará en `http://127.0.0.1:3001`.
+El servidor escuchará en `http://127.0.0.1:3000`.
 
 ---
 

@@ -6,6 +6,8 @@ import { pool } from './db.js'
 import authRouter from './routes/auth.js'
 import modulesRouter, { getPublicCategories, getPublicProducts } from './routes/modules.js'
 import notificationsRouter from './routes/notifications.js'
+import paymentsRouter from './routes/payments.js'
+import chatRouter from './routes/chat.js'
 import { safeError } from './domain.js'
 import { syncPermissionsCatalog } from './services/permissionsCatalog.js'
 
@@ -75,6 +77,8 @@ app.get('/', (_request, response) => {
 })
 
 app.use('/api/auth', authRouter)
+app.use('/api/payments', paymentsRouter)
+app.use('/api/chat', chatRouter)
 app.use('/api/modules', modulesRouter)
 app.use('/api/notifications', notificationsRouter)
 
@@ -99,6 +103,21 @@ async function ensurePermissions() {
     await pool.query('ALTER TABLE product_images ALTER COLUMN image_url TYPE TEXT')
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS receipt_url TEXT NULL')
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_notes TEXT NULL')
+    await pool.query('ALTER TABLE product_images ADD COLUMN IF NOT EXISTS cloudinary_public_id VARCHAR(512)')
+    await pool.query(`ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) NOT NULL DEFAULT 'NOT_REQUIRED',
+      ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(100),
+      ADD COLUMN IF NOT EXISTS wompi_transaction_id VARCHAR(100),
+      ADD COLUMN IF NOT EXISTS payment_preference_id VARCHAR(100),
+      ADD COLUMN IF NOT EXISTS payment_order_id VARCHAR(100),
+      ADD COLUMN IF NOT EXISTS payment_transaction_id VARCHAR(100),
+      ADD COLUMN IF NOT EXISTS payment_paid_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS payment_receipt_url TEXT,
+      ADD COLUMN IF NOT EXISTS payment_receipt_public_id VARCHAR(512)`)
+    await pool.query(`UPDATE orders SET payment_status = 'ERROR'
+      WHERE payment_method = 'Wompi' AND payment_status = 'PENDING'`)
+    await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_payment_reference
+      ON orders (payment_reference) WHERE payment_reference IS NOT NULL`)
   } catch (error) {
     console.warn('No se pudo verificar el catálogo de permisos al iniciar:', error?.message || error)
   }

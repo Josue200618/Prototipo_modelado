@@ -1,7 +1,9 @@
 import { Router } from 'express'
 import { requireAuth, requireAudience, requirePermission } from '../middleware/auth.js'
 import { listModules, listPublicCategories, listPublicProducts } from '../services/modulesService.js'
-import { saveModuleRecord, removeModuleRecord, setModuleStatus, setCatalogStatus, changeOrderStatus, createClientOrder, updateClientProfile } from '../services/moduleWrites.js'
+import { parseSingleImage } from '../middleware/imageUpload.js'
+import { deleteCloudinaryImage, isCloudinaryConfigured, uploadImageBuffer } from '../services/cloudinaryService.js'
+import { saveModuleRecord, removeModuleRecord, setModuleStatus, setCatalogStatus, changeOrderStatus, createClientOrder, updateClientProfile, getProductImagePublicId, getOrderPaymentReceiptPublicId } from '../services/moduleWrites.js'
 import { modulePrefixes } from '../domain.js'
 
 const router = Router()
@@ -94,6 +96,89 @@ router.patch('/orders/:id/status', requireAudience('admin', 'employee'), async (
   try {
     const id = await changeOrderStatus(request.params.id, status, request.user)
     response.json({ id })
+  } catch (error) {
+    next(error)
+  }
+})
+
+async function saveProduct(request, response, next, displayId = null) {
+  let uploadedImage = null
+  let previousPublicId = null
+  let id
+  try {
+    if (request.file) {
+      if (displayId) previousPublicId = await getProductImagePublicId(displayId)
+      uploadedImage = await uploadImageBuffer(request.file.buffer, 'lacombalpalo/products')
+      request.body.image = uploadedImage.url
+      request.body.imagePublicId = uploadedImage.publicId
+    }
+    id = await saveModuleRecord('products', request.body || {}, request.user, displayId)
+  } catch (error) {
+    if (uploadedImage) {
+      try {
+        await deleteCloudinaryImage(uploadedImage.publicId)
+      } catch (cleanupError) {
+        console.error('No se pudo limpiar una imagen de producto sin guardar:', cleanupError.message || cleanupError)
+      }
+    }
+    return next(error)
+  }
+
+  if (previousPublicId && previousPublicId !== uploadedImage?.publicId && isCloudinaryConfigured()) {
+    try {
+      await deleteCloudinaryImage(previousPublicId)
+    } catch (error) {
+      console.error('No se pudo eliminar la imagen anterior del producto:', error.message || error)
+    }
+  }
+  return response.status(displayId ? 200 : 201).json({ id })
+}
+
+router.post(
+  '/products',
+  requireAudience('admin', 'employee'),
+  requirePermission('products', 'create'),
+  parseSingleImage('imageFile'),
+  (request, response, next) => saveProduct(request, response, next),
+)
+
+router.put(
+  '/products/:id',
+  requireAudience('admin', 'employee'),
+  requirePermission('products', 'update'),
+  parseSingleImage('imageFile'),
+  (request, response, next) => saveProduct(request, response, next, request.params.id),
+)
+
+router.delete('/products/:id', requireAudience('admin', 'employee'), requirePermission('products', 'delete'), async (request, response, next) => {
+  try {
+    const publicId = await getProductImagePublicId(request.params.id)
+    await removeModuleRecord('products', request.params.id)
+    if (publicId && isCloudinaryConfigured()) {
+      try {
+        await deleteCloudinaryImage(publicId)
+      } catch (error) {
+        console.error('No se pudo eliminar la imagen del producto eliminado:', error.message || error)
+      }
+    }
+    response.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.delete('/orders/:id', requireAudience('admin', 'employee'), requirePermission('orders', 'delete'), async (request, response, next) => {
+  try {
+    const publicId = await getOrderPaymentReceiptPublicId(request.params.id)
+    await removeModuleRecord('orders', request.params.id)
+    if (publicId && isCloudinaryConfigured()) {
+      try {
+        await deleteCloudinaryImage(publicId)
+      } catch (error) {
+        console.error('No se pudo eliminar el comprobante del pedido eliminado:', error.message || error)
+      }
+    }
+    response.status(204).end()
   } catch (error) {
     next(error)
   }

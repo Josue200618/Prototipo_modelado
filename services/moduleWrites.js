@@ -240,7 +240,10 @@ async function saveProduct(connection, input, id = null) {
   const price = numberValue(input.priceValue ?? input.price ?? input.base_price, 'El precio', { minimum: 0.01 })
   const stock = numberValue(input.stock, 'El stock')
   const status = statusNumber(input.status ?? input.estado ?? 1)
-  const inCatalog = (input.in_catalog !== undefined ? (input.in_catalog ? 1 : 0) : (input.inCatalog !== undefined ? (input.inCatalog ? 1 : 0) : 1))
+  const catalogValue = input.in_catalog ?? input.inCatalog
+  const inCatalog = catalogValue === undefined
+    ? 1
+    : (catalogValue === 'true' || statusToBoolean(catalogValue) ? 1 : 0)
 
   let hasInCatalog = false
   try {
@@ -294,6 +297,7 @@ async function saveProduct(connection, input, id = null) {
   )
   const rawImage = input.image ?? input.image_url ?? input.imageUrl ?? input.imagen ?? ''
   const cleanUrl = String(rawImage || '').trim()
+  const cloudinaryPublicId = String(input.imagePublicId ?? input.cloudinary_public_id ?? '').trim() || null
   if (cleanUrl) {
     const { rows: existing } = await connection.query(
       'SELECT id_image FROM product_images WHERE product_id = $1 AND is_primary = 1 LIMIT 1',
@@ -301,13 +305,13 @@ async function saveProduct(connection, input, id = null) {
     )
     if (existing[0]) {
       await connection.query(
-        'UPDATE product_images SET image_url = $1 WHERE id_image = $2',
-        [cleanUrl, existing[0].id_image],
+        'UPDATE product_images SET image_url = $1, cloudinary_public_id = $2 WHERE id_image = $3',
+        [cleanUrl, cloudinaryPublicId, existing[0].id_image],
       )
     } else {
       await connection.query(
-        'INSERT INTO product_images (product_id, image_url, is_primary) VALUES ($1, $2, 1)',
-        [id, cleanUrl],
+        'INSERT INTO product_images (product_id, image_url, cloudinary_public_id, is_primary) VALUES ($1, $2, $3, 1)',
+        [id, cleanUrl, cloudinaryPublicId],
       )
     }
   } else if (id && hasImageInput) {
@@ -985,6 +989,24 @@ export async function saveModuleRecord(moduleKey, input, user, displayId = null)
   const id = displayId ? parseId(moduleKey, displayId) : null
   const takesUser = moduleKey === 'reviews' || moduleKey === 'orders'
   return withTransaction((connection) => save(connection, input, ...(takesUser ? [user, id] : [id])))
+}
+
+export async function getProductImagePublicId(displayId) {
+  const id = parseId('products', displayId)
+  const { rows } = await pool.query(
+    'SELECT cloudinary_public_id FROM product_images WHERE product_id = $1 AND is_primary = 1 LIMIT 1',
+    [id],
+  )
+  return rows[0]?.cloudinary_public_id || null
+}
+
+export async function getOrderPaymentReceiptPublicId(displayId) {
+  const id = parseId('orders', displayId)
+  const { rows } = await pool.query(
+    'SELECT payment_receipt_public_id FROM orders WHERE id_order = $1 LIMIT 1',
+    [id],
+  )
+  return rows[0]?.payment_receipt_public_id || null
 }
 
 async function deleteModuleRecord(connection, moduleKey, id) {
