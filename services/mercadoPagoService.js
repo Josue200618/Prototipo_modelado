@@ -35,6 +35,18 @@ export function normalizedOrderPaymentStatus(order) {
   return 'PENDING'
 }
 
+export function formatColombianAmount(value) {
+  const amount = Number(value)
+  const wholePesos = Math.round(amount)
+  if (!Number.isFinite(amount) || !Number.isSafeInteger(wholePesos) || wholePesos < 1) {
+    throw Object.assign(
+      new Error('El monto debe ser un valor válido en pesos colombianos.'),
+      { status: 400 },
+    )
+  }
+  return String(wholePesos)
+}
+
 const errorFields = new Set([
   'cause', 'causes', 'code', 'description', 'details', 'error', 'errors',
   'field', 'hint', 'message', 'parameter', 'path', 'property', 'reason',

@@ -4,6 +4,7 @@ import { formatId, parseId } from '../domain.js'
 import { createNotification } from './notificationsService.js'
 import { deleteCloudinaryImage, isCloudinaryConfigured, uploadImageBuffer } from './cloudinaryService.js'
 import {
+  formatColombianAmount,
   normalizedOrderPaymentStatus,
   summarizeMercadoPagoError,
   verifyMercadoPagoWebhook,
@@ -110,7 +111,7 @@ async function createMercadoPagoOrder({ reference, items, user, total }) {
       type: 'online',
       processing_mode: 'manual',
       capture_mode: 'automatic_async',
-      total_amount: Number(total).toFixed(2),
+      total_amount: formatColombianAmount(total),
       external_reference: reference,
       description: 'Compra en Lacombalpalo',
       payer: { email: user.email },
@@ -118,7 +119,7 @@ async function createMercadoPagoOrder({ reference, items, user, total }) {
         external_code: String(item.productId),
         title: String(item.name).slice(0, 256),
         quantity: Number(item.quantity),
-        unit_price: Number(item.unitPrice).toFixed(2),
+        unit_price: formatColombianAmount(item.unitPrice),
       })),
       config: {
         statement_descriptor: 'LACOMBALPALO',
@@ -187,7 +188,7 @@ export async function createMercadoPagoClientOrder(input, user) {
       if (Number(product.stock) < quantity) {
         throw paymentError(`Stock insuficiente para "${product.name}".`, 409)
       }
-      const unitPrice = Number(product.base_price)
+      const unitPrice = Number(formatColombianAmount(product.base_price))
       total += unitPrice * quantity
       orderItems.push({ productId, name: product.name, quantity, unitPrice })
     }
@@ -363,7 +364,7 @@ export async function retryClientMercadoPagoPayment(displayId, user) {
   const reference = makeReference()
   return withTransaction(async (connection) => {
     const { rows } = await connection.query(
-      `SELECT o.id_order, o.total, o.payment_status, d.address,
+      `SELECT o.id_order, o.payment_status, d.address,
               c.department, c.municipality, c.delivery_address
        FROM orders AS o
        INNER JOIN clients AS c ON c.id_client = o.client_id
@@ -390,22 +391,23 @@ export async function retryClientMercadoPagoPayment(displayId, user) {
     const orderItems = details.map((item) => ({
       productId: item.product_id,
       name: item.name,
-      unitPrice: Number(item.unit_price),
+      unitPrice: Number(formatColombianAmount(item.unit_price)),
       quantity: Number(item.quantity),
     }))
+    const total = orderItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
     const { paymentOrderId, checkoutUrl } = await createMercadoPagoOrder({
       reference,
       items: orderItems,
       user,
-      total: order.total,
+      total,
     })
     await connection.query(
       `UPDATE orders
-       SET payment_status = 'PENDING', payment_reference = $1,
-           payment_order_id = $2, payment_transaction_id = NULL,
+       SET total = $1, payment_status = 'PENDING', payment_reference = $2,
+           payment_order_id = $3, payment_transaction_id = NULL,
            payment_paid_at = NULL, payment_method = 'Mercado Pago'
-       WHERE id_order = $3`,
-      [reference, paymentOrderId, order.id_order],
+       WHERE id_order = $4`,
+      [total, reference, paymentOrderId, order.id_order],
     )
     return { orderId: formatId('orders', order.id_order), reference, checkoutUrl }
   })

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { test } from 'node:test'
 import {
+  formatColombianAmount,
   normalizedOrderPaymentStatus,
   summarizeMercadoPagoError,
   verifyMercadoPagoWebhook,
@@ -41,6 +42,13 @@ test('maps Checkout Pro Orders statuses to the payment states used by the app', 
   assert.equal(normalizedOrderPaymentStatus({ status: 'failed', status_detail: 'failed' }), 'DECLINED')
   assert.equal(normalizedOrderPaymentStatus({ status: 'refunded', status_detail: 'refunded' }), 'REFUNDED')
   assert.equal(normalizedOrderPaymentStatus({ status: 'charged_back', status_detail: 'in_process' }), 'CHARGED_BACK')
+})
+
+test('formats COP order amounts as whole peso strings', () => {
+  assert.equal(formatColombianAmount('2850000.00'), '2850000')
+  assert.equal(formatColombianAmount(100.6), '101')
+  assert.throws(() => formatColombianAmount('NaN'), { status: 400 })
+  assert.throws(() => formatColombianAmount(0), { status: 400 })
 })
 
 test('summarizes nested Mercado Pago errors without logging arbitrary response data', () => {
