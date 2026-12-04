@@ -95,6 +95,24 @@ test('payment return endpoint opens the app and provides a fallback link', async
 
   const address = server.address()
   const baseUrl = `http://127.0.0.1:${address.port}/api/payments/mercadopago/return`
+  const originalAppBaseUrl = process.env.APP_BASE_URL
+  context.after(() => {
+    if (originalAppBaseUrl === undefined) delete process.env.APP_BASE_URL
+    else process.env.APP_BASE_URL = originalAppBaseUrl
+  })
+
+  process.env.APP_BASE_URL = 'http://localhost:5173'
+  const webResponse = await fetch(
+    `${baseUrl}?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF`,
+    { redirect: 'manual' },
+  )
+  assert.equal(webResponse.status, 303)
+  assert.equal(
+    webResponse.headers.get('location'),
+    'http://localhost:5173/cliente?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF&view=orders',
+  )
+
+  delete process.env.APP_BASE_URL
   const validResponse = await fetch(
     `${baseUrl}?payment_reference=LCP0123456789ABCDEF0123456789ABCDEF`,
   )

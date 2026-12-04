@@ -31,6 +31,8 @@ MERCADOPAGO_ACCESS_TOKEN=<token-de-prueba-privado>
 MERCADOPAGO_WEBHOOK_SECRET=<secreto-de-firma-de-webhooks>
 # Opcional: dominio público del backend, si no está disponible RENDER_EXTERNAL_URL
 PAYMENT_RETURN_BASE_URL=https://<dominio-del-backend>
+# URL del frontend web; en desarrollo local puede ser http://localhost:5173
+APP_BASE_URL=https://<dominio-del-frontend>
 
 CLOUDINARY_CLOUD_NAME=
 CLOUDINARY_API_KEY=
@@ -48,8 +50,8 @@ Al iniciar, el backend agrega de forma idempotente las columnas requeridas para 
 ### Mercado Pago Checkout Pro Orders y comprobantes
 1. En Render, configura `MERCADOPAGO_ENV=test`, el Access Token de prueba, el secreto de firma generado para Webhooks y las URL públicas del frontend y del endpoint. Para operar con pagos reales, usa el Access Token de producción y `MERCADOPAGO_ENV=production`.
 2. En Tus integraciones de Mercado Pago, registra la URL HTTPS `https://<dominio-del-backend>/api/payments/mercadopago/webhook` y activa el evento **Order (Mercado Pago)**. Guarda el secreto generado en `MERCADOPAGO_WEBHOOK_SECRET`. El Webhook se configura en el panel; no se envía en el payload de cada order.
-3. El backend crea las transacciones mediante `POST /v1/orders`, envía los montos COP como pesos enteros, usa `X-Idempotency-Key` y redirige al comprador al `checkout_url`. El retorno HTTPS llega al endpoint `/api/payments/mercadopago/return`, que abre `lacombalpalo://` en la app; Render proporciona el dominio público automáticamente y `PAYMENT_RETURN_BASE_URL` permite sobreescribirlo.
-4. Al recibir un Webhook firmado, el backend consulta `GET /v1/orders/{id}` y solo actualiza el pedido si coinciden la referencia, la moneda y el monto. La URL de retorno nunca confirma el pago: la app consulta el estado autenticado del pedido antes de ofrecer adjuntar el comprobante.
+3. El backend crea las transacciones mediante `POST /v1/orders`, envía los montos COP como pesos enteros, usa `X-Idempotency-Key` y redirige al comprador al `checkout_url`. El retorno HTTPS llega a `/api/payments/mercadopago/return`, que vuelve a `/cliente?payment_reference=...&view=orders` en `APP_BASE_URL`. Render proporciona el dominio público del backend automáticamente; `PAYMENT_RETURN_BASE_URL` permite sobreescribirlo.
+4. La URL de retorno nunca confirma el pago: la tienda consulta el estado autenticado del pedido y el backend lo verifica con Mercado Pago antes de ofrecer adjuntar el comprobante.
 5. El checkout alojado de Mercado Pago procesa el pago; Lacombalpalo no almacena datos de tarjeta. Los comprobantes opcionales en Cloudinary solo se aceptan después de la aprobación confirmada.
 
 ### Cloudinary y migración de imágenes

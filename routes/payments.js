@@ -28,6 +28,25 @@ router.get('/mercadopago/return', (request, response) => {
     return
   }
 
+  if (process.env.APP_BASE_URL) {
+    let appUrl
+    try {
+      appUrl = new URL(process.env.APP_BASE_URL)
+    } catch {
+      response.status(503).send('APP_BASE_URL debe ser una URL válida.')
+      return
+    }
+    if (!['http:', 'https:'].includes(appUrl.protocol) || appUrl.username || appUrl.password) {
+      response.status(503).send('APP_BASE_URL debe ser una URL HTTP o HTTPS válida.')
+      return
+    }
+    const clientReturnUrl = new URL('/cliente', appUrl)
+    clientReturnUrl.searchParams.set('payment_reference', reference)
+    clientReturnUrl.searchParams.set('view', 'orders')
+    response.redirect(303, clientReturnUrl.toString())
+    return
+  }
+
   const mobileLink = makeMobileReturnLink(reference)
   const androidIntentLink = `intent://payment-return?reference=${reference}#Intent;scheme=lacombalpalo;package=com.example.api_flutter_;end`
   response
