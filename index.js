@@ -102,6 +102,12 @@ async function ensurePermissions() {
     await pool.query('ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS image TEXT NULL')
     await pool.query('ALTER TABLE product_categories ALTER COLUMN image TYPE TEXT')
     await pool.query('ALTER TABLE product_images ALTER COLUMN image_url TYPE TEXT')
+    await pool.query(`ALTER TABLE clients
+      ADD COLUMN IF NOT EXISTS profile_image_url TEXT,
+      ADD COLUMN IF NOT EXISTS profile_image_public_id VARCHAR(512)`)
+    await pool.query(`ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS profile_image_url TEXT,
+      ADD COLUMN IF NOT EXISTS profile_image_public_id VARCHAR(512)`)
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS receipt_url TEXT NULL')
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_notes TEXT NULL')
     await pool.query('ALTER TABLE product_images ADD COLUMN IF NOT EXISTS cloudinary_public_id VARCHAR(512)')

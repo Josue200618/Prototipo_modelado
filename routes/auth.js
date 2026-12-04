@@ -5,8 +5,10 @@ import jwt from 'jsonwebtoken'
 import { rateLimit } from 'express-rate-limit'
 import { pool, withTransaction } from '../db.js'
 import { requireAuth } from '../middleware/auth.js'
+import { parseSingleImage } from '../middleware/imageUpload.js'
 import { getPrincipal } from '../services/authService.js'
 import { createNotification } from '../services/notificationsService.js'
+import { saveProfilePhoto } from '../services/profilePhotoService.js'
 import {
   sendRegisterOtpEmail,
   sendWelcomeEmail,
@@ -468,6 +470,14 @@ router.post('/reset-password', loginLimiter, async (request, response, next) => 
     return response.json({ message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.' })
   } catch (error) {
     return next(error)
+  }
+})
+
+router.post('/profile-photo', requireAuth, parseSingleImage('profilePhoto'), async (request, response, next) => {
+  try {
+    response.status(201).json(await saveProfilePhoto(request.user, request.file))
+  } catch (error) {
+    next(error)
   }
 })
 

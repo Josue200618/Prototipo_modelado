@@ -143,7 +143,11 @@ async function assertBearerSession(response, expectedAudience) {
 
 test('login without audience infers administrator and returns bearer token', async () => {
   setUserAccount('Administrador', 'admin@example.test')
+  currentUserProfile.profile_image_url = 'https://images.example/admin-profile.jpg'
   await assertBearerSession(await postLogin('admin@example.test'), 'admin')
+  const response = await postLogin('admin@example.test')
+  const { user } = await response.json()
+  assert.equal(user.profileImageUrl, 'https://images.example/admin-profile.jpg')
 })
 
 test('login without audience infers employee and returns bearer token', async () => {

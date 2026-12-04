@@ -45,7 +45,7 @@ AI_CHAT_MODEL=
 ```
 > Mantén los secretos solo en las variables privadas del backend. Nunca uses el prefijo `VITE_` para `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` ni `CLOUDINARY_API_SECRET`.
 
-Al iniciar, el backend agrega de forma idempotente las columnas requeridas para pagos y medios. También puedes aplicar manualmente `database/migrations/001_mercadopago_cloudinary.sql` a la base PostgreSQL.
+Al iniciar, el backend agrega de forma idempotente las columnas requeridas para pagos, medios y fotos de perfil. También puedes aplicar manualmente `database/migrations/001_mercadopago_cloudinary.sql` y `database/migrations/002_profile_photos.sql` a la base PostgreSQL.
 
 ### Mercado Pago Checkout Pro Orders y comprobantes
 1. En Render, configura `MERCADOPAGO_ENV=test`, el Access Token de prueba, el secreto de firma generado para Webhooks y las URL públicas del frontend y del endpoint. Para operar con pagos reales, usa el Access Token de producción y `MERCADOPAGO_ENV=production`.
@@ -56,7 +56,7 @@ Al iniciar, el backend agrega de forma idempotente las columnas requeridas para 
 
 ### Cloudinary y migración de imágenes
 1. Configura `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` en las variables privadas del backend.
-2. Las imágenes nuevas se validan en el servidor (JPG, PNG o WebP; máximo 5 MB) y se guardan en Cloudinary. PostgreSQL conserva la URL segura y el identificador público.
+2. Las imágenes nuevas se validan en el servidor (JPG, PNG o WebP; máximo 5 MB) y se guardan en Cloudinary. PostgreSQL conserva la URL segura y el identificador público. Las fotos de perfil se guardan por separado para clientes y usuarios internos (administradores y empleados).
 3. Para revisar las imágenes de productos existentes, ejecuta `npm run migrate:product-images`. Solo se consideran URLs HTTPS en los dominios exactos de `CLOUDINARY_MIGRATION_ALLOWED_HOSTS`.
 4. Después de revisar la vista previa, ejecuta `npm run migrate:product-images -- --apply` para migrarlas. El comando necesita conexión a la misma base PostgreSQL y credenciales Cloudinary.
 
