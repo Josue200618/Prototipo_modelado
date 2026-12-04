@@ -237,7 +237,7 @@ test('updating an order persists admin notes without dropping an omitted note', 
       }
       if (sql.startsWith('UPDATE orders SET client_id')) return { rowCount: 1, rows: [] }
       if (sql.startsWith('SELECT id_sale FROM sales')) return { rows: [] }
-      if (sql.startsWith('SELECT id_delivery FROM deliveries')) return { rows: [] }
+      if (sql.startsWith('SELECT id_delivery, status FROM deliveries')) return { rows: [] }
       if (sql.startsWith('INSERT INTO deliveries')) return { rowCount: 1, rows: [] }
       if (sql.startsWith('UPDATE deliveries SET status')) return { rowCount: 1, rows: [] }
       if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
@@ -268,9 +268,9 @@ test('updating an order persists admin notes without dropping an omitted note', 
   }
 
   const update = calls.find((call) => call.sql.startsWith('UPDATE orders SET client_id'))
-  assert.match(update.sql, /admin_notes = CASE WHEN \$7 THEN \$8 ELSE admin_notes END/)
-  assert.equal(update.values[6], true)
-  assert.equal(update.values[7], 'Confirmar horario de entrega')
+  assert.match(update.sql, /admin_notes = CASE WHEN \$8 THEN \$9 ELSE admin_notes END/)
+  assert.equal(update.values[7], true)
+  assert.equal(update.values[8], 'Confirmar horario de entrega')
 })
 
 test('order listings expose the saved admin notes', async () => {

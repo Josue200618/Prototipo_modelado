@@ -3,7 +3,20 @@ import { requireAuth, requireAudience, requirePermission } from '../middleware/a
 import { listModules, listPublicCategories, listPublicProducts } from '../services/modulesService.js'
 import { parseSingleImage } from '../middleware/imageUpload.js'
 import { deleteCloudinaryImage, isCloudinaryConfigured, uploadImageBuffer } from '../services/cloudinaryService.js'
-import { saveModuleRecord, removeModuleRecord, setModuleStatus, setCatalogStatus, changeOrderStatus, createClientOrder, updateClientProfile, getProductImagePublicId, getOrderPaymentReceiptPublicId } from '../services/moduleWrites.js'
+import {
+  saveModuleRecord,
+  removeModuleRecord,
+  setModuleStatus,
+  setCatalogStatus,
+  changeOrderStatus,
+  changeDeliveryStatus,
+  createClientOrder,
+  updateClientProfile,
+  getProductImagePublicId,
+  getCategoryImagePublicId,
+  getOrderReceiptPublicId,
+  getOrderPaymentReceiptPublicId,
+} from '../services/moduleWrites.js'
 import { modulePrefixes } from '../domain.js'
 
 const router = Router()
@@ -20,6 +33,9 @@ function modulePermission(action) {
   return (request, response, next) => {
     const { moduleKey } = request.params
     if (!modulePrefixes[moduleKey]) return response.status(404).json({ error: 'Módulo no disponible.' })
+    if (moduleKey === 'deliveries' && ['create', 'update', 'delete'].includes(action)) {
+      return response.status(403).json({ error: 'Las entregas se crean al pasar un pedido a reparto y solo admiten cambios de estado.' })
+    }
     if (action === 'status') {
       if (hasAnyModuleAction(request.user, moduleKey, ['status', 'update'])) return next()
       return response.status(403).json({ error: 'Tu rol no tiene permiso para esta acción.' })
@@ -36,7 +52,67 @@ router.get('/', async (request, response, next) => {
   }
 })
 
-function createWithAudienceOrPermission(moduleKey, clientHandler) {
+router.patch('/deliveries/:id/status', requireAudience('admin', 'employee'), async (request, response, next) => {
+  if (!hasAnyModuleAction(request.user, 'deliveries', ['workflow'])) {
+    return response.status(403).json({ error: 'Tu rol no tiene permiso para gestionar el estado de las entregas.' })
+  }
+  try {
+    const id = await changeDeliveryStatus(request.params.id, String(request.body?.status || ''), request.user)
+    response.json({ id })
+  } catch (error) {
+    next(error)
+  }
+})
+
+async function saveImageModuleRecord(moduleKey, request, displayId = null) {
+  const settings = {
+    categories: {
+      valueField: 'image',
+      publicIdField: 'imagePublicId',
+      folder: 'lacombalpalo/categories',
+      getPreviousPublicId: getCategoryImagePublicId,
+    },
+    orders: {
+      valueField: 'receiptUrl',
+      publicIdField: 'receiptPublicId',
+      folder: 'lacombalpalo/order-receipts',
+      getPreviousPublicId: getOrderReceiptPublicId,
+    },
+  }[moduleKey]
+  if (!settings) return saveModuleRecord(moduleKey, request.body || {}, request.user, displayId)
+
+  let uploaded = null
+  let previousPublicId = null
+  try {
+    if (request.file) {
+      request.body ||= {}
+      if (displayId) previousPublicId = await settings.getPreviousPublicId(displayId)
+      uploaded = await uploadImageBuffer(request.file.buffer, settings.folder)
+      request.body[settings.valueField] = uploaded.url
+      request.body[settings.publicIdField] = uploaded.publicId
+    }
+    const id = await saveModuleRecord(moduleKey, request.body || {}, request.user, displayId)
+    if (previousPublicId && previousPublicId !== uploaded?.publicId && isCloudinaryConfigured()) {
+      try {
+        await deleteCloudinaryImage(previousPublicId)
+      } catch (error) {
+        console.error(`No se pudo eliminar la imagen anterior del módulo ${moduleKey}:`, error.message || error)
+      }
+    }
+    return id
+  } catch (error) {
+    if (uploaded) {
+      try {
+        await deleteCloudinaryImage(uploaded.publicId)
+      } catch (cleanupError) {
+        console.error(`No se pudo limpiar una imagen sin guardar del módulo ${moduleKey}:`, cleanupError.message || cleanupError)
+      }
+    }
+    throw error
+  }
+}
+
+function createWithAudienceOrPermission(moduleKey, clientHandler, useImageSaver = false) {
   return async (request, response, next) => {
     try {
       if (request.user?.audience === 'client') {
@@ -48,7 +124,9 @@ function createWithAudienceOrPermission(moduleKey, clientHandler) {
       return requirePermission(moduleKey, 'create')(request, response, async (permError) => {
         if (permError) return next(permError)
         try {
-          const id = await saveModuleRecord(moduleKey, request.body || {}, request.user)
+          const id = useImageSaver
+            ? await saveImageModuleRecord(moduleKey, request)
+            : await saveModuleRecord(moduleKey, request.body || {}, request.user)
           return response.status(201).json({ id })
         } catch (error) {
           return next(error)
@@ -62,9 +140,10 @@ function createWithAudienceOrPermission(moduleKey, clientHandler) {
 
 router.post(
   '/orders',
+  parseSingleImage('imageFile'),
   createWithAudienceOrPermission('orders', async (request, response) => (
     response.status(201).json(await createClientOrder(request.body || {}, request.user))
-  )),
+  ), true),
 )
 
 router.post(
@@ -89,8 +168,7 @@ router.put('/clients/:id', requireAudience('admin', 'employee', 'client'), async
 
 router.patch('/orders/:id/status', requireAudience('admin', 'employee'), async (request, response, next) => {
   const status = String(request.body?.status || '')
-  const action = status === 'Aprobado' ? 'approve' : 'update'
-  if (!request.user.permissionCodes.includes('*') && !request.user.permissionCodes.includes(`orders:${action}`)) {
+  if (!hasAnyModuleAction(request.user, 'orders', ['workflow'])) {
     return response.status(403).json({ error: 'Tu rol no tiene permiso para cambiar el estado del pedido.' })
   }
   try {
@@ -169,13 +247,18 @@ router.delete('/products/:id', requireAudience('admin', 'employee'), requirePerm
 
 router.delete('/orders/:id', requireAudience('admin', 'employee'), requirePermission('orders', 'delete'), async (request, response, next) => {
   try {
-    const publicId = await getOrderPaymentReceiptPublicId(request.params.id)
+    const publicIds = [
+      await getOrderReceiptPublicId(request.params.id),
+      await getOrderPaymentReceiptPublicId(request.params.id),
+    ].filter(Boolean)
     await removeModuleRecord('orders', request.params.id)
-    if (publicId && isCloudinaryConfigured()) {
-      try {
-        await deleteCloudinaryImage(publicId)
-      } catch (error) {
-        console.error('No se pudo eliminar el comprobante del pedido eliminado:', error.message || error)
+    if (isCloudinaryConfigured()) {
+      for (const publicId of new Set(publicIds)) {
+        try {
+          await deleteCloudinaryImage(publicId)
+        } catch (error) {
+          console.error('No se pudo eliminar una imagen del pedido eliminado:', error.message || error)
+        }
       }
     }
     response.status(204).end()
@@ -184,18 +267,18 @@ router.delete('/orders/:id', requireAudience('admin', 'employee'), requirePermis
   }
 })
 
-router.post('/:moduleKey', requireAudience('admin', 'employee'), modulePermission('create'), async (request, response, next) => {
+router.post('/:moduleKey', requireAudience('admin', 'employee'), modulePermission('create'), parseSingleImage('imageFile'), async (request, response, next) => {
   try {
-    const id = await saveModuleRecord(request.params.moduleKey, request.body || {}, request.user)
+    const id = await saveImageModuleRecord(request.params.moduleKey, request)
     response.status(201).json({ id })
   } catch (error) {
     next(error)
   }
 })
 
-router.put('/:moduleKey/:id', requireAudience('admin', 'employee'), modulePermission('update'), async (request, response, next) => {
+router.put('/:moduleKey/:id', requireAudience('admin', 'employee'), modulePermission('update'), parseSingleImage('imageFile'), async (request, response, next) => {
   try {
-    const id = await saveModuleRecord(request.params.moduleKey, request.body || {}, request.user, request.params.id)
+    const id = await saveImageModuleRecord(request.params.moduleKey, request, request.params.id)
     response.json({ id })
   } catch (error) {
     next(error)
@@ -204,7 +287,17 @@ router.put('/:moduleKey/:id', requireAudience('admin', 'employee'), modulePermis
 
 router.delete('/:moduleKey/:id', requireAudience('admin', 'employee'), modulePermission('delete'), async (request, response, next) => {
   try {
+    const publicId = request.params.moduleKey === 'categories'
+      ? await getCategoryImagePublicId(request.params.id)
+      : null
     await removeModuleRecord(request.params.moduleKey, request.params.id)
+    if (publicId && isCloudinaryConfigured()) {
+      try {
+        await deleteCloudinaryImage(publicId)
+      } catch (error) {
+        console.error('No se pudo eliminar la imagen de la categoría eliminada:', error.message || error)
+      }
+    }
     response.status(204).end()
   } catch (error) {
     next(error)

@@ -57,13 +57,19 @@ Al iniciar, el backend agrega de forma idempotente las columnas requeridas para 
 ### Cloudinary y migración de imágenes
 1. Configura `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` en las variables privadas del backend.
 2. Las imágenes nuevas se validan en el servidor (JPG, PNG o WebP; máximo 5 MB) y se guardan en Cloudinary. PostgreSQL conserva la URL segura y el identificador público. Las fotos de perfil se guardan por separado para clientes y usuarios internos (administradores y empleados).
-3. Para revisar las imágenes de productos existentes, ejecuta `npm run migrate:product-images`. Solo se consideran URLs HTTPS en los dominios exactos de `CLOUDINARY_MIGRATION_ALLOWED_HOSTS`.
-4. Después de revisar la vista previa, ejecuta `npm run migrate:product-images -- --apply` para migrarlas. El comando necesita conexión a la misma base PostgreSQL y credenciales Cloudinary.
+3. Las categorías y los comprobantes administrativos de pedidos usan los mismos formularios de carga; la sustitución o eliminación de sus registros también limpia la imagen anterior de Cloudinary.
+4. Para revisar las imágenes de productos existentes, ejecuta `npm run migrate:product-images`. Solo se consideran URLs HTTPS en los dominios exactos de `CLOUDINARY_MIGRATION_ALLOWED_HOSTS`.
+5. Después de revisar la vista previa, ejecuta `npm run migrate:product-images -- --apply` para migrarlas. El comando necesita conexión a la misma base PostgreSQL y credenciales Cloudinary.
+
+### Flujo de pedidos y entregas
+1. Los pedidos avanzan por aprobación y producción hasta pasar a reparto. En ese momento se crea la entrega; Entregas solo muestra pedidos en reparto o completados.
+2. Desde Entregas, el permiso `workflow` permite marcar **Entregado** o **No completado**. Al completar se actualiza el pedido, se registra la venta y se descuenta inventario dentro de una transacción.
+3. El privilegio `workflow` (“Gestión de estado”) se asigna por separado en Pedidos y Entregas desde el editor de Roles.
 
 ### Asistente de compra
 1. Configura `AI_CHAT_API_URL`, `AI_CHAT_API_KEY` y `AI_CHAT_MODEL` en el backend. El servicio debe aceptar el formato OpenAI Chat Completions y responder con `choices[0].message.content`.
-2. El endpoint móvil `POST /api/chat` limita el uso a 20 solicitudes por IP cada 15 minutos, valida el historial y añade el catálogo público vigente como contexto.
-3. La clave del proveedor se mantiene solo en variables privadas del backend. La aplicación móvil nunca recibe ni almacena esa clave.
+2. El endpoint `POST /api/chat` (web y móvil) limita el uso a 20 solicitudes por IP cada 15 minutos, valida el historial y añade el catálogo público vigente como contexto.
+3. La clave del proveedor se mantiene solo en variables privadas del backend. Ninguna aplicación cliente recibe ni almacena esa clave.
 
 ### 4. Ejecutar el servidor
 Para iniciar el servidor:

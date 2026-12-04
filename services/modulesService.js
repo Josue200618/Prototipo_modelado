@@ -322,7 +322,7 @@ async function fetchOrderDetailsByOrderIds(orderIds) {
 async function getOrders(user) {
   const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
   const { rows } = await pool.query(
-    `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method, o.receipt_url, o.admin_notes,
+    `SELECT o.id_order, o.client_id, o.order_date, o.status, o.total, o.payment_method, o.receipt_url, o.receipt_public_id, o.admin_notes,
             o.payment_status, o.payment_reference, o.payment_receipt_url,
             c.name_or_business_name AS client_name, c.email AS client_email, c.phone AS client_phone,
             c.department, c.municipality, COALESCE(NULLIF(d.address, ''), c.delivery_address) AS address, d.scheduled_date
@@ -362,6 +362,7 @@ async function getOrders(user) {
       municipality: row.municipality || '',
       scheduledDate: row.scheduled_date,
       receiptUrl: row.receipt_url || '',
+      receiptPublicId: row.receipt_public_id || '',
       paymentStatus: row.payment_status || 'NOT_REQUIRED',
       paymentReference: row.payment_reference || '',
       paymentReceiptUrl: row.payment_receipt_url || '',
@@ -422,7 +423,7 @@ async function getSales() {
   })
 }
 async function getDeliveries(user) {
-  const clientFilter = user.audience === 'client' ? 'WHERE o.client_id = $1' : ''
+  const clientFilter = user.audience === 'client' ? 'AND o.client_id = $1' : ''
   const { rows } = await pool.query(
     `SELECT d.id_delivery, d.order_id, d.address, d.scheduled_date, d.status,
             o.client_id, o.total AS order_total, o.payment_method AS order_payment, o.status AS order_status,
@@ -431,6 +432,7 @@ async function getDeliveries(user) {
      FROM deliveries AS d
      INNER JOIN orders AS o ON o.id_order = d.order_id
      INNER JOIN clients AS c ON c.id_client = o.client_id
+     WHERE o.status IN ('En reparto', 'Completado')
      ${clientFilter}
      ORDER BY d.id_delivery DESC`,
     user.audience === 'client' ? [user.id] : [],
@@ -504,7 +506,7 @@ async function getCategories() {
 
   const { rows } = await pool.query(
     hasImageCol
-      ? `SELECT id_category, name, description, image, status FROM product_categories ORDER BY id_category`
+      ? `SELECT id_category, name, description, image, image_public_id, status FROM product_categories ORDER BY id_category`
       : `SELECT id_category, name, description, status FROM product_categories ORDER BY id_category`,
   )
   return rows.map((row) => ({
@@ -513,6 +515,7 @@ async function getCategories() {
     name: row.name,
     description: row.description || '',
     image: row.image || '',
+    imagePublicId: row.image_public_id || '',
     status: isActive(row.status),
     estado: Number(row.status),
   }))

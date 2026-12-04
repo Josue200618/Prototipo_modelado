@@ -100,6 +100,7 @@ async function ensurePermissions() {
   try {
     await syncPermissionsCatalog(pool)
     await pool.query('ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS image TEXT NULL')
+    await pool.query('ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS image_public_id VARCHAR(512)')
     await pool.query('ALTER TABLE product_categories ALTER COLUMN image TYPE TEXT')
     await pool.query('ALTER TABLE product_images ALTER COLUMN image_url TYPE TEXT')
     await pool.query(`ALTER TABLE clients
@@ -109,6 +110,7 @@ async function ensurePermissions() {
       ADD COLUMN IF NOT EXISTS profile_image_url TEXT,
       ADD COLUMN IF NOT EXISTS profile_image_public_id VARCHAR(512)`)
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS receipt_url TEXT NULL')
+    await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS receipt_public_id VARCHAR(512)')
     await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_notes TEXT NULL')
     await pool.query('ALTER TABLE product_images ADD COLUMN IF NOT EXISTS cloudinary_public_id VARCHAR(512)')
     await pool.query(`ALTER TABLE orders
@@ -121,6 +123,25 @@ async function ensurePermissions() {
       ADD COLUMN IF NOT EXISTS payment_paid_at TIMESTAMPTZ,
       ADD COLUMN IF NOT EXISTS payment_receipt_url TEXT,
       ADD COLUMN IF NOT EXISTS payment_receipt_public_id VARCHAR(512)`)
+    await pool.query("UPDATE orders SET status = 'Completado' WHERE status = 'Entregado'")
+    await pool.query(`UPDATE deliveries AS d
+      SET status = 'Pendiente'
+      FROM orders AS o
+      WHERE d.order_id = o.id_order
+        AND o.status = 'En reparto'
+        AND d.status NOT IN ('Pendiente', 'No completado')`)
+    await pool.query(`UPDATE deliveries AS d
+      SET status = 'Entregado'
+      FROM orders AS o
+      WHERE d.order_id = o.id_order
+        AND o.status = 'Completado'
+        AND d.status <> 'Entregado'`)
+    await pool.query(`INSERT INTO deliveries (order_id, address, status)
+      SELECT o.id_order, COALESCE(NULLIF(c.delivery_address, ''), 'Por confirmar'), 'Pendiente'
+      FROM orders AS o
+      INNER JOIN clients AS c ON c.id_client = o.client_id
+      WHERE o.status = 'En reparto'
+        AND NOT EXISTS (SELECT 1 FROM deliveries AS d WHERE d.order_id = o.id_order)`)
     await pool.query(`UPDATE orders SET payment_status = 'ERROR'
       WHERE payment_method = 'Wompi' AND payment_status = 'PENDING'`)
     await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_payment_reference

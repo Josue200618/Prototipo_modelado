@@ -7,9 +7,9 @@ export const CANONICAL_MODULES = [
   ['suppliers', 'Proveedores', 'Gestión de proveedores y suministros', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'status']],
   ['purchases', 'Compras', 'Abastecimiento de inventario', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'export']],
   ['clients', 'Clientes', 'Gestión de clientes', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'status']],
-  ['orders', 'Pedidos', 'Gestión de pedidos', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'approve']],
+  ['orders', 'Pedidos', 'Gestión de pedidos', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'workflow']],
   ['sales', 'Ventas', 'Gestión de ventas y comprobantes', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'export']],
-  ['deliveries', 'Entregas', 'Gestión y aprobación de entregas', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'approve']],
+  ['deliveries', 'Entregas', 'Gestión de entregas', ['read', 'search', 'filter', 'detail', 'workflow']],
   ['reviews', 'Reseñas', 'Gestión de opiniones y valoraciones', ['read', 'search', 'filter', 'create', 'detail', 'update', 'delete', 'status']],
 ]
 
@@ -24,6 +24,7 @@ export const CANONICAL_PRIVILEGES = [
   ['status', 'Cambiar estado'],
   ['catalog', 'Catálogo'],
   ['approve', 'Aprobar'],
+  ['workflow', 'Gestión de estado'],
   ['export', 'Exportar'],
 ]
 

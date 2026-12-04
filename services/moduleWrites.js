@@ -204,8 +204,8 @@ async function saveCategory(connection, input, id = null) {
   if (categoryId) {
     if (hasImageCol) {
       const result = await connection.query(
-        'UPDATE product_categories SET name = $1, description = $2, image = $3, status = $4 WHERE id_category = $5',
-        [name, description, image, status, categoryId],
+        'UPDATE product_categories SET name = $1, description = $2, image = $3, image_public_id = $4, status = $5 WHERE id_category = $6',
+        [name, description, image, input.imagePublicId || null, status, categoryId],
       )
       if (!result.rowCount) throw notFound('La categoría no existe.')
     } else {
@@ -218,8 +218,8 @@ async function saveCategory(connection, input, id = null) {
   } else {
     if (hasImageCol) {
       const { rows } = await connection.query(
-        'INSERT INTO product_categories (name, description, image, status) VALUES ($1, $2, $3, $4) RETURNING id_category',
-       
+        'INSERT INTO product_categories (name, description, image, image_public_id, status) VALUES ($1, $2, $3, $4, $5) RETURNING id_category',
+        [name, description, image, input.imagePublicId || null, status],
       )
       categoryId = rows[0].id_category
     } else {
@@ -572,19 +572,11 @@ async function saveClient(connection, input, id = null) {
   return formatId('clients', id)
 }
 
-const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En producción', 'En reparto', 'Entregado', 'Rechazado']
-const DELIVERY_STATUS_BY_ORDER = {
-  'Pedido pendiente': 'Pendiente',
-  Aprobado: 'Aprobada',
-  'En producción': 'Preparando',
-  'En reparto': 'En reparto',
-  Entregado: 'Entregado',
-  Rechazado: 'Rechazado',
-}
+const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En producción', 'En reparto', 'Completado', 'Rechazado']
 
 async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, user) {
   const { rows: existingSales } = await connection.query('SELECT id_sale FROM sales WHERE order_id = $1 LIMIT 1', [orderId])
-  if (status === 'Entregado' && !existingSales.length) {
+  if (status === 'Completado' && !existingSales.length) {
     const { rows: details } = await connection.query(
       'SELECT product_id, quantity FROM order_details WHERE order_id = $1',
       [orderId],
@@ -601,21 +593,19 @@ async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, 
     )
   }
 
-  const deliveryStatus = DELIVERY_STATUS_BY_ORDER[status] || 'Pendiente'
-  const { rows: deliveryRows } = await connection.query('SELECT id_delivery FROM deliveries WHERE order_id = $1 LIMIT 1', [orderId])
+  const { rows: deliveryRows } = await connection.query('SELECT id_delivery, status FROM deliveries WHERE order_id = $1 LIMIT 1', [orderId])
   const delivery = deliveryRows[0]
-  const approvedBy = status === 'Aprobado' && user?.audience !== 'client' ? user?.id ?? null : null
-  if (delivery) {
+  if (status === 'En reparto' && !delivery) {
     await connection.query(
-      `UPDATE deliveries SET status = $1, approved_by_user_id = $2
-       WHERE id_delivery = $3`,
-      [deliveryStatus, approvedBy, delivery.id_delivery],
+      'INSERT INTO deliveries (order_id, address, status) VALUES ($1, $2, $3)',
+      [orderId, orderInfo.delivery_address || 'Por confirmar', 'Pendiente'],
     )
-  } else {
-    await connection.query(
-      'INSERT INTO deliveries (order_id, address, status, approved_by_user_id) VALUES ($1, $2, $3, $4)',
-      [orderId, orderInfo.delivery_address || 'Por confirmar', deliveryStatus, approvedBy],
-    )
+  }
+  if (status === 'En reparto' && delivery && delivery.status !== 'No completado') {
+    await connection.query('UPDATE deliveries SET status = $1 WHERE id_delivery = $2', ['Pendiente', delivery.id_delivery])
+  }
+  if (status === 'Completado' && delivery) {
+    await connection.query('UPDATE deliveries SET status = $1 WHERE id_delivery = $2', ['Entregado', delivery.id_delivery])
   }
 }
 
@@ -623,8 +613,8 @@ async function notifyOrderStatusChange(connection, order, status) {
   const orderCode = formatId('orders', order.id_order)
   await createNotification({
     recipient: 'admin',
-    category: status === 'Entregado' ? 'sale-completed' : status === 'Aprobado' ? 'order-approved' : 'order-status',
-    message: status === 'Entregado'
+    category: status === 'Completado' ? 'sale-completed' : status === 'Aprobado' ? 'order-approved' : 'order-status',
+    message: status === 'Completado'
       ? `La venta del pedido ${orderCode} se completó por ${formatCurrency(order.total)}.`
       : `El pedido ${orderCode} cambió al estado "${status}".`,
     relatedId: orderCode,
@@ -676,10 +666,22 @@ async function saveOrder(connection, input, user, id = null) {
     if (!previousOrder) throw notFound('El pedido no existe.')
   }
 
+  let submittedItems = input.items
+  if (typeof submittedItems === 'string') {
+    try {
+      submittedItems = JSON.parse(submittedItems)
+    } catch {
+      throw badRequest('El detalle de productos del pedido no es válido.')
+    }
+  }
+  if (submittedItems !== undefined && submittedItems !== null && !Array.isArray(submittedItems)) {
+    throw badRequest('El detalle de productos del pedido no es válido.')
+  }
+
   let items = []
-  if (Array.isArray(input.items) && input.items.length > 0) {
+  if (Array.isArray(submittedItems) && submittedItems.length > 0) {
     const seen = new Set()
-    items = input.items.map((item) => {
+    items = submittedItems.map((item) => {
       const productId = parseId('products', item.productId ?? item.id)
       if (seen.has(productId)) {
         throw badRequest('No repitas el mismo producto en dos líneas del detalle del pedido.')
@@ -705,10 +707,11 @@ async function saveOrder(connection, input, user, id = null) {
     : parsePrice(input.totalValue ?? input.total)
   const payment = String(input.payment ?? input.paymentMethod ?? input.payment_method ?? '').trim() || null
   const receiptUrl = String(input.receiptUrl ?? input.comprobante_url ?? input.receipt_url ?? '').trim() || null
+  const receiptPublicId = String(input.receiptPublicId ?? '').trim() || null
   const hasAdminNotes = Object.prototype.hasOwnProperty.call(input, 'adminNotes')
     || Object.prototype.hasOwnProperty.call(input, 'admin_notes')
   const adminNotes = String(input.adminNotes ?? input.admin_notes ?? '').trim() || null
-  const status = statusValue(input.status, 'Pedido pendiente')
+  const status = previousOrder?.status || 'Pedido pendiente'
   if (!VALID_ORDER_STATUSES.includes(status)) throw badRequest('El estado del pedido no es válido.')
 
   const rawDate = input.createdAt || input.date
@@ -722,18 +725,18 @@ async function saveOrder(connection, input, user, id = null) {
   if (id) {
     const result = await connection.query(
       `UPDATE orders SET client_id = $1, order_date = $2, status = $3, total = $4,
-       payment_method = $5, receipt_url = $6,
-       admin_notes = CASE WHEN $7 THEN $8 ELSE admin_notes END
-       WHERE id_order = $9`,
-      [resolvedClientId, date, status, total, payment, receiptUrl, hasAdminNotes, adminNotes, id],
+       payment_method = $5, receipt_url = $6, receipt_public_id = $7,
+       admin_notes = CASE WHEN $8 THEN $9 ELSE admin_notes END
+       WHERE id_order = $10`,
+      [resolvedClientId, date, status, total, payment, receiptUrl, receiptPublicId, hasAdminNotes, adminNotes, id],
     )
     if (!result.rowCount) throw notFound('El pedido no existe.')
   } else {
     const { rows } = await connection.query(
-      `INSERT INTO orders (client_id, order_date, status, total, payment_method, receipt_url, admin_notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO orders       (client_id, order_date, status, total, payment_method, receipt_url, receipt_public_id, admin_notes)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id_order`,
-      [resolvedClientId, date, status, total, payment, receiptUrl, adminNotes],
+      [resolvedClientId, date, status, total, payment, receiptUrl, receiptPublicId, adminNotes],
     )
     id = rows[0].id_order
   }
@@ -858,6 +861,9 @@ async function saveDelivery(connection, input, id = null) {
   const orderId = parseId('orders', input.orderId ?? input.order)
   const address = required(input.address, 'La dirección de entrega')
   const status = statusValue(input.status, 'Pendiente')
+  if (!['Pendiente', 'No completado', 'Entregado'].includes(status)) {
+    throw badRequest('El estado de la entrega no es válido.')
+  }
   const rawDate = input.scheduledDate || input.date
   const scheduledDate = rawDate
     ? (/^\d{4}-\d{2}-\d{2}$/.test(String(rawDate).trim())
@@ -865,8 +871,11 @@ async function saveDelivery(connection, input, id = null) {
       : new Date(rawDate))
     : null
   if (scheduledDate && Number.isNaN(scheduledDate.getTime())) throw badRequest('La fecha de entrega no es válida.')
-  const { rows: orderRows } = await connection.query('SELECT id_order FROM orders WHERE id_order = $1', [orderId])
+  const { rows: orderRows } = await connection.query('SELECT id_order, status FROM orders WHERE id_order = $1', [orderId])
   if (!orderRows.length) throw badRequest('El pedido seleccionado no existe.')
+  if (!['En reparto', 'Completado'].includes(orderRows[0].status)) {
+    throw badRequest('Las entregas solo están disponibles cuando el pedido está en reparto.')
+  }
 
   const { rows: existingDeliveries } = await connection.query(
     'SELECT id_delivery FROM deliveries WHERE order_id = $1 LIMIT 1',
@@ -927,7 +936,7 @@ async function saveReview(connection, input, user, id = null) {
     if (!orderRecord || Number(orderRecord.client_id) !== Number(clientId)) {
       throw badRequest('La reseña debe corresponder a un pedido del cliente.')
     }
-    if (user.audience === 'client' && orderRecord.status !== 'Entregado') {
+    if (user.audience === 'client' && !['Completado', 'Entregado'].includes(orderRecord.status)) {
       throw badRequest('Solo puedes reseñar un pedido que ya fue entregado.')
     }
     if (user.audience === 'client') {
@@ -1007,6 +1016,24 @@ export async function getOrderPaymentReceiptPublicId(displayId) {
     [id],
   )
   return rows[0]?.payment_receipt_public_id || null
+}
+
+export async function getCategoryImagePublicId(displayId) {
+  const id = parseId('categories', displayId)
+  const { rows } = await pool.query(
+    'SELECT image_public_id FROM product_categories WHERE id_category = $1 LIMIT 1',
+    [id],
+  )
+  return rows[0]?.image_public_id || null
+}
+
+export async function getOrderReceiptPublicId(displayId) {
+  const id = parseId('orders', displayId)
+  const { rows } = await pool.query(
+    'SELECT receipt_public_id FROM orders WHERE id_order = $1 LIMIT 1',
+    [id],
+  )
+  return rows[0]?.receipt_public_id || null
 }
 
 async function deleteModuleRecord(connection, moduleKey, id) {
@@ -1102,14 +1129,63 @@ export async function changeOrderStatus(displayId, status, user) {
     )
     const order = orderRows[0]
     if (!order) throw notFound('El pedido no existe.')
+    const allowedTransitions = {
+      'Pedido pendiente': ['Aprobado', 'Rechazado'],
+      Aprobado: ['En producción'],
+      'En producción': ['En reparto'],
+      'En reparto': [],
+      Completado: [],
+      Rechazado: [],
+    }
+    if (order.status !== status && !allowedTransitions[order.status]?.includes(status)) {
+      throw badRequest('El pedido no puede pasar a ese estado desde su estado actual.')
+    }
 
-    await connection.query('UPDATE orders SET status = $1 WHERE id_order = $2', [status, orderId])
+    if (order.status !== status) {
+      await connection.query('UPDATE orders SET status = $1 WHERE id_order = $2', [status, orderId])
+    }
     await syncOrderDeliveryAndSale(connection, orderId, status, order, user)
     if (order.status !== status) {
       await notifyOrderStatusChange(connection, order, status)
     }
 
     return formatId('orders', orderId)
+  })
+}
+
+export async function changeDeliveryStatus(displayId, status, user) {
+  if (!['Entregado', 'No completado'].includes(status)) {
+    throw badRequest('El estado de la entrega no es válido.')
+  }
+  const deliveryId = parseId('deliveries', displayId)
+  return withTransaction(async (connection) => {
+    const { rows: deliveryRows } = await connection.query(
+      `SELECT d.id_delivery, d.order_id, o.id_order, d.status, o.status AS order_status,
+              o.client_id, o.total, o.payment_method, c.name_or_business_name AS client_name,
+              c.email AS client_email, c.delivery_address
+       FROM deliveries AS d
+       INNER JOIN orders AS o ON o.id_order = d.order_id
+       INNER JOIN clients AS c ON c.id_client = o.client_id
+       WHERE d.id_delivery = $1
+       FOR UPDATE OF d, o`,
+      [deliveryId],
+    )
+    const delivery = deliveryRows[0]
+    if (!delivery) throw notFound('La entrega no existe.')
+    if (delivery.order_status !== 'En reparto' && delivery.order_status !== 'Completado') {
+      throw badRequest('Solo se puede gestionar una entrega cuyo pedido esté en reparto.')
+    }
+    if (delivery.order_status === 'Completado' && status !== 'Entregado') {
+      throw badRequest('No se puede cambiar el estado de una entrega completada.')
+    }
+
+    await connection.query('UPDATE deliveries SET status = $1 WHERE id_delivery = $2', [status, deliveryId])
+    if (status === 'Entregado' && delivery.order_status !== 'Completado') {
+      await connection.query('UPDATE orders SET status = $1 WHERE id_order = $2', ['Completado', delivery.order_id])
+      await syncOrderDeliveryAndSale(connection, delivery.order_id, 'Completado', delivery, user)
+      await notifyOrderStatusChange(connection, delivery, 'Completado')
+    }
+    return formatId('deliveries', deliveryId)
   })
 }
 
@@ -1161,11 +1237,6 @@ export async function createClientOrder(input, user) {
         [orderId, item.productId, item.unitPrice, item.quantity],
       )
     }
-    await connection.query(
-      `INSERT INTO deliveries (order_id, address, status)
-       VALUES ($1, $2, 'Pendiente')`,
-      [orderId, address],
-    )
     await connection.query(
       `UPDATE clients SET department = $1, municipality = $2, delivery_address = $3
        WHERE id_client = $4`,
