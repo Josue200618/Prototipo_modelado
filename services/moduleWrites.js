@@ -574,9 +574,9 @@ async function saveClient(connection, input, id = null) {
 
 const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En producción', 'En reparto', 'Completado', 'Rechazado']
 
-async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, user) {
+  const PAID_SALE_STATUSES = ['Aprobado', 'En producción', 'En reparto', 'Entregado', 'Completado']
   const { rows: existingSales } = await connection.query('SELECT id_sale FROM sales WHERE order_id = $1 LIMIT 1', [orderId])
-  if (status === 'Completado' && !existingSales.length) {
+  if (PAID_SALE_STATUSES.includes(status) && !existingSales.length) {
     const { rows: details } = await connection.query(
       'SELECT product_id, quantity FROM order_details WHERE order_id = $1',
       [orderId],
@@ -588,37 +588,31 @@ async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, 
     await applyStockChanges(connection, changes)
     await connection.query(
       `INSERT INTO sales (order_id, payment_method, total, status)
-       VALUES ($1, $2, $3, 'Pagada y entregada')`,
-      [orderId, orderInfo.payment_method || 'Por definir', Number(orderInfo.total ?? 0)],
+       VALUES ($1, $2, $3, $4)`,
+      [
+        orderId,
+        orderInfo.payment_method || 'Por definir',
+        Number(orderInfo.total ?? 0),
+        status === 'Entregado' || status === 'Completado' ? 'Pagada y entregada' : 'Pagada',
+      ],
     )
-  }
-
-  const { rows: deliveryRows } = await connection.query('SELECT id_delivery, status FROM deliveries WHERE order_id = $1 LIMIT 1', [orderId])
-  const delivery = deliveryRows[0]
-  if (status === 'En reparto' && !delivery) {
+  } else if ((status === 'Entregado' || status === 'Completado') && existingSales.length) {
     await connection.query(
-      'INSERT INTO deliveries (order_id, address, status) VALUES ($1, $2, $3)',
-      [orderId, orderInfo.delivery_address || 'Por confirmar', 'Pendiente'],
+      `UPDATE sales SET status = 'Pagada y entregada' WHERE order_id = $1`,
+      [orderId],
     )
   }
-  if (status === 'En reparto' && delivery && delivery.status !== 'No completado') {
-    await connection.query('UPDATE deliveries SET status = $1 WHERE id_delivery = $2', ['Pendiente', delivery.id_delivery])
-  }
-  if (status === 'Completado' && delivery) {
-    await connection.query('UPDATE deliveries SET status = $1 WHERE id_delivery = $2', ['Entregado', delivery.id_delivery])
-  }
-}
 
 async function notifyOrderStatusChange(connection, order, status) {
   const orderCode = formatId('orders', order.id_order)
-  await createNotification({
-    recipient: 'admin',
-    category: status === 'Completado' ? 'sale-completed' : status === 'Aprobado' ? 'order-approved' : 'order-status',
-    message: status === 'Completado'
-      ? `La venta del pedido ${orderCode} se completó por ${formatCurrency(order.total)}.`
-      : `El pedido ${orderCode} cambió al estado "${status}".`,
-    relatedId: orderCode,
-  }, connection)
+ await createNotification({
+      recipient: 'admin',
+      category: status === 'Aprobado' ? 'sale-completed' : status === 'Entregado' || status === 'Completado' ? 'order-delivered' : 'order-status',
+      message: status === 'Aprobado'
+        ? `Venta registrada: el pedido ${orderCode} fue aprobado por ${formatCurrency(order.total)}.`
+        : `El pedido ${orderCode} cambió al estado "${status}".`,
+      relatedId: orderCode,
+    }, connection)
   await createNotification({
     recipient: 'client',
     clientId: order.client_id,
@@ -1097,12 +1091,15 @@ export async function setModuleStatus(moduleKey, displayId, status) {
       : `SELECT CONCAT_WS(' ', first_name, second_name, first_surname, second_surname) AS name
          FROM users WHERE id_user = $1`
     const { rows } = await pool.query(query, [id])
-    await createNotification({
+       await createNotification({
       recipient: 'admin',
-      category: moduleKey === 'roles' ? 'role-status' : 'user-status',
-      message: `${moduleKey === 'roles' ? 'El rol' : 'El usuario'} ${rows[0]?.name || formatId(moduleKey, id)} fue ${active ? 'activado' : 'inactivado'}.`,
-      relatedId: formatId(moduleKey, id),
-    })
+      category: status === 'Aprobado' ? 'sale-completed' : status === 'Entregado' || status === 'Completado' ? 'order-delivered' : 'order-status',
+      message: status === 'Aprobado'
+        ? `Venta registrada: el pedido ${orderCode} fue aprobado por ${formatCurrency(order.total)}.`
+        : `El pedido ${orderCode} cambió al estado "${status}".`,
+      relatedId: orderCode,
+    }, connection)
+
   }
 }
 
@@ -1131,14 +1128,15 @@ export async function changeOrderStatus(displayId, status, user) {
     )
     const order = orderRows[0]
     if (!order) throw notFound('El pedido no existe.')
-    const allowedTransitions = {
+        const allowedTransitions = {
       'Pedido pendiente': ['Aprobado', 'Rechazado'],
-      Aprobado: ['En producción'],
-      'En producción': ['En reparto'],
-      'En reparto': [],
+      Aprobado: ['En reparto', 'Rechazado'],
+      'En reparto': ['Entregado', 'Completado', 'Rechazado'],
+      Entregado: [],
       Completado: [],
       Rechazado: [],
     }
+
     if (order.status !== status && !allowedTransitions[order.status]?.includes(status)) {
       throw badRequest('El pedido no puede pasar a ese estado desde su estado actual.')
     }
