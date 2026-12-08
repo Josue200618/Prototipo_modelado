@@ -572,7 +572,16 @@ async function saveClient(connection, input, id = null) {
   return formatId('clients', id)
 }
 
-const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En producción', 'En reparto', 'Completado', 'Rechazado']
+const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En reparto', 'Entregado', 'Completado', 'Rechazado']
+const DELIVERY_STATUS_BY_ORDER = {
+  'Pedido pendiente': 'Pendiente',
+  Aprobado: 'Aprobada',
+  'En reparto': 'En reparto',
+  Entregado: 'Entregado',
+  Completado: 'Entregado',
+  Rechazado: 'Rechazado',
+}
+
 
  async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, user) {
   const PAID_SALE_STATUSES = ['Aprobado', 'En reparto', 'Entregado', 'Completado']
