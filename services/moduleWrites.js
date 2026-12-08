@@ -574,7 +574,8 @@ async function saveClient(connection, input, id = null) {
 
 const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En producción', 'En reparto', 'Completado', 'Rechazado']
 
-  const PAID_SALE_STATUSES = ['Aprobado', 'En producción', 'En reparto', 'Entregado', 'Completado']
+ async function syncOrderDeliveryAndSale(connection, orderId, status, orderInfo, user) {
+  const PAID_SALE_STATUSES = ['Aprobado', 'En reparto', 'Entregado', 'Completado']
   const { rows: existingSales } = await connection.query('SELECT id_sale FROM sales WHERE order_id = $1 LIMIT 1', [orderId])
   if (PAID_SALE_STATUSES.includes(status) && !existingSales.length) {
     const { rows: details } = await connection.query(
@@ -603,28 +604,21 @@ const VALID_ORDER_STATUSES = ['Pedido pendiente', 'Aprobado', 'En producción', 
     )
   }
 
-async function notifyOrderStatusChange(connection, order, status) {
-  const orderCode = formatId('orders', order.id_order)
- await createNotification({
-      recipient: 'admin',
-      category: status === 'Aprobado' ? 'sale-completed' : status === 'Entregado' || status === 'Completado' ? 'order-delivered' : 'order-status',
-      message: status === 'Aprobado'
-        ? `Venta registrada: el pedido ${orderCode} fue aprobado por ${formatCurrency(order.total)}.`
-        : `El pedido ${orderCode} cambió al estado "${status}".`,
-      relatedId: orderCode,
-    }, connection)
-  await createNotification({
-    recipient: 'client',
-    clientId: order.client_id,
-    category: 'order-status',
-    message: `El estado de tu pedido ${orderCode} cambió a "${status}".`,
-    relatedId: orderCode,
-  }, connection)
-
-  if (order.client_email) {
-    sendOrderStatusEmail(order.client_email, order.client_name, orderCode, status).catch((err) => {
-      console.error('No se pudo enviar el correo de cambio de estado:', err.message)
-    })
+  const deliveryStatus = DELIVERY_STATUS_BY_ORDER[status] || 'Pendiente'
+  const { rows: deliveryRows } = await connection.query('SELECT id_delivery FROM deliveries WHERE order_id = $1 LIMIT 1', [orderId])
+  const delivery = deliveryRows[0]
+  const approvedBy = status === 'Aprobado' && user?.audience !== 'client' ? user?.id ?? null : null
+  if (delivery) {
+    await connection.query(
+      `UPDATE deliveries SET status = $1, approved_by_user_id = $2
+       WHERE id_delivery = $3`,
+      [deliveryStatus, approvedBy, delivery.id_delivery],
+    )
+  } else {
+    await connection.query(
+      'INSERT INTO deliveries (order_id, address, status, approved_by_user_id) VALUES ($1, $2, $3, $4)',
+      [orderId, orderInfo.delivery_address || 'Por confirmar', deliveryStatus, approvedBy],
+    )
   }
 }
 
