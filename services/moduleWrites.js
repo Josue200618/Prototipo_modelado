@@ -1063,11 +1063,12 @@ async function deleteModuleRecord(connection, moduleKey, id) {
     deliveries: ['deliveries', 'id_delivery'],
     reviews: ['reviews', 'id_review'],
   }
-  const target = deleteTables[moduleKey]
+    const target = deleteTables[moduleKey]
   if (!target) throw notFound('Módulo no disponible.')
-  const result = await connection.query(`DELETE FROM "${target}" WHERE "${target}" = $1`, [id])
+  const result = await connection.query(`DELETE FROM "${target[0]}" WHERE "${target[1]}" = $1`, [id])
   if (!result.rowCount) throw notFound('El registro no existe.')
 }
+
 export async function removeModuleRecord(moduleKey, displayId) {
   const id = parseId(moduleKey, displayId)
   return withTransaction((connection) => deleteModuleRecord(connection, moduleKey, id))
@@ -1086,7 +1087,7 @@ export async function setModuleStatus(moduleKey, displayId, status) {
   }[moduleKey]
   if (!tableAndId) throw badRequest('Este módulo no tiene estado activo/inactivo.')
   const result = await pool.query(
-    `UPDATE "${tableAndId}" SET status = $1 WHERE "${tableAndId}" = $2`,
+    `UPDATE "${tableAndId[0]}" SET status = $1 WHERE "${tableAndId[1]}" = $2`,
     [active, id],
   )
   if (!result.rowCount) throw notFound('El registro no existe.')
@@ -1099,11 +1100,12 @@ export async function setModuleStatus(moduleKey, displayId, status) {
     await createNotification({
       recipient: 'admin',
       category: moduleKey === 'roles' ? 'role-status' : 'user-status',
-      message: `${moduleKey === 'roles' ? 'El rol' : 'El usuario'} ${rows?.name || formatId(moduleKey, id)} fue ${active ? 'activado' : 'inactivado'}.`,
+      message: `${moduleKey === 'roles' ? 'El rol' : 'El usuario'} ${rows[0]?.name || formatId(moduleKey, id)} fue ${active ? 'activado' : 'inactivado'}.`,
       relatedId: formatId(moduleKey, id),
     })
   }
 }
+
 
 export async function setCatalogStatus(displayId, inCatalog) {
   const id = parseId('products', displayId)
