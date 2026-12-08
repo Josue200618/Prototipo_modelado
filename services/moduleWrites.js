@@ -631,6 +631,32 @@ const DELIVERY_STATUS_BY_ORDER = {
   }
 }
 
+async function notifyOrderStatusChange(connection, order, status) {
+  const orderCode = formatId('orders', order.id_order)
+  await createNotification({
+    recipient: 'admin',
+    category: status === 'Aprobado' ? 'sale-completed' : status === 'Entregado' || status === 'Completado' ? 'order-delivered' : 'order-status',
+    message: status === 'Aprobado'
+      ? `Venta registrada: el pedido ${orderCode} fue aprobado por ${formatCurrency(order.total)}.`
+      : `El pedido ${orderCode} cambió al estado "${status}".`,
+    relatedId: orderCode,
+  }, connection)
+  await createNotification({
+    recipient: 'client',
+    clientId: order.client_id,
+    category: 'order-status',
+    message: `El estado de tu pedido ${orderCode} cambió a "${status}".`,
+    relatedId: orderCode,
+  }, connection)
+
+  if (order.client_email) {
+    sendOrderStatusEmail(order.client_email, order.client_name, orderCode, status).catch((err) => {
+      console.error('No se pudo enviar el correo de cambio de estado:', err.message)
+    })
+  }
+}
+
+
 async function saveOrder(connection, input, user, id = null) {
   const clientId = input.clientId
     ? parseId('clients', input.clientId)
